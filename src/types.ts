@@ -71,9 +71,22 @@ export interface RoutingMetadata {
   model?: string;
   /** When true, never fall through to a cloud provider. */
   localOnly?: boolean;
-  /** Chain identifier, for request-log attribution. */
+  /**
+   * Chain identifier, for request-log attribution.
+   *
+   * NAMING: this is the Syntaxis "flow" identifier (renamed from chainId on
+   * 2026-10-31, when the Syntaxis execution unit was renamed Chain -> Flow).
+   * The wire field keeps its name on purpose: in the ROUTER, "chain" means
+   * the PROVIDER FALLBACK chain -- ChainEntry is one attempt at one provider,
+   * and RoutingPlan.chain is that list. Renaming the wire field would make
+   * the router less clear, not more.
+   *
+   * The producer side lives in
+   * ~/.openclaw/workspace/projects/syntaxis/conductor/flow_runner.py.
+   */
   chainId?: string;
   /** Step identifier within the chain, for request-log attribution. */
+  /** Syntaxis "flow" step id. See the note on chainId above. */
   chainStep?: string;
 }
 
