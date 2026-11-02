@@ -315,6 +315,8 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
     });
   };
 
+  let lastChainError: string | null = null;
+
   for (const entry of chain) {
     try {
       // Contract translation for local model dispatch (design.md I1–I7)
@@ -676,10 +678,24 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
       }
 
       log('dispatch error — trying next', { provider: entry.name, error: (e as Error).message });
+      // Remember WHY the chain died, so the 502 can say something useful.
+      lastChainError = (e as Error).message;
     }
   }
 
-  sendJson(res, 502, { error: { message: 'All providers failed' } });
+  // Prefer the specific reason over the generic message.
+  //
+  // A bare "All providers failed" tells the caller nothing. When the chain
+  // exhausted for a knowable reason -- e.g. a tier-forced local request that
+  // no local model could hold -- that reason IS the answer, and it belongs
+  // in the response body.
+  sendJson(res, 502, {
+    error: {
+      message: lastChainError
+        ? `All providers failed: ${lastChainError}`
+        : 'All providers failed',
+    },
+  });
   recordRoutingDecision(complexity, vaultSignal.confidence, target, chain[chain.length - 1]?.name ?? 'none', 'error', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId);
 
   // If the final provider was local, also log a reliability failure so the

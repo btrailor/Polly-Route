@@ -509,6 +509,54 @@ export async function buildChain(
       }
     }
 
+    // Did anything local actually get added to the chain?
+    //
+    // A tier pin forces the LOCAL target, which OVERRIDES a correct CLOUD
+    // decision -- and decideTarget() only picks LOCAL when the request FITS a
+    // local budget. So a tier-pinned request that does not fit ends up with
+    // an empty local chain, and the caller receives a bare
+    // 502 "All providers failed" with no explanation.
+    //
+    // Measured 2026-11-02: a 90,089-char request with metadata.tier=light
+    // produced exactly that -- routing logged target=CLOUD (correct),
+    // llamacpp-skip-size logged 92,485 > 24,576, then forced-local overrode
+    // it and the request died with an opaque 502.
+    //
+    // So: when a tier forced local and nothing local can serve the request,
+    // say so explicitly. The error names the actual size and the largest
+    // local budget, so the caller can act on it.
+    const localChainEntries = chain.filter(e =>
+      e.name.startsWith('ollama/') || e.name.startsWith('llamacpp/'));
+    if (tierForcesLocal && localChainEntries.length === 0) {
+      const budgets = [
+        ...config.ollama.models.map(m => ({ provider: `ollama/${m.id}`, maxChars: ollama.maxCharsFor(m.id) })),
+        ...llamacppAdapters.map(a => ({ provider: a.name, maxChars: a.maxChars() })),
+      ];
+      const largest = budgets.reduce((acc, b) => Math.max(acc, b.maxChars), 0);
+      const detail = budgets.length
+        ? `request is ${localChars} chars; largest local budget is ${largest} chars `
+          + `(${budgets.map(b => `${b.provider}: ${b.maxChars}`).join(', ')})`
+        : `request is ${localChars} chars and no local model is registered`;
+      const message = `No local model can serve this request: ${detail}. `
+        + `The requested tier forces the local path, so it cannot fall back to cloud. `
+        + `Shorten the request, raise the tier's model budget, or allow cloud.`;
+
+      log('local-capacity-exceeded', {
+        requestChars: localChars,
+        largestLocalBudget: largest,
+        budgets,
+        requestedTier: requestedTier ?? null,
+        requestedModel: requestedModel ?? null,
+        chainId: routingMeta.chainId,
+        chainStep: routingMeta.chainStep,
+      });
+
+      chain.push({
+        name: 'local-capacity-exceeded',
+        fn: () => Promise.reject(new Error(message)),
+      });
+    }
+
     if (forceLocal || localOnly) {
       // Lockdown / forced-local / chain localOnly: no cloud fallback, no
       // copilot, no openrouter. A local failure surfaces as an error rather
