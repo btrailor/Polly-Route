@@ -96,6 +96,72 @@ function sendJson(res: http.ServerResponse, status: number, data: unknown) {
  * Detection: content is non-empty, tool_calls is empty or absent, and content
  * parses as JSON with a "name" string field (and optionally "arguments" object).
  */
+/**
+ * Parse JSON tolerating raw control characters inside string literals.
+ *
+ * WHY THIS EXISTS
+ *
+ * JSON forbids raw control characters (newlines, tabs) inside string
+ * literals -- they must be escaped. But a model writing a tool argument
+ * that CONTAINS multi-line text will emit raw newlines anyway, because
+ * for the model they are just characters it is trying to write.
+ *
+ * Measured 2026-11-03: the creative-prose specialist emitted
+ *
+ *     {"name": "write", "arguments": {"path": "...", "content": "<14
+ *      raw newlines of prose>"}}
+ *
+ * as TEXT. `rewriteTextToolCall` found it -- format 3's regex matched --
+ * and then `parseSingleCall` did `JSON.parse` on it, which threw
+ * "Invalid control character at char 485". Every format returned null,
+ * the rewrite was SILENTLY SKIPPED, the tool call stayed text, and the
+ * turn ended with no deliverable.
+ *
+ * The model asked for the write. The router found it and then could not
+ * decode it.
+ *
+ * This escapes control characters that appear inside string literals and
+ * leaves everything else alone, so the content round-trips byte-identically.
+ * It accepts exactly what `JSON.parse` accepts, plus the raw-control-
+ * character case -- and still rejects non-JSON, truncated JSON, arrays
+ * and bare scalars.
+ */
+function lenientJsonParse(s: string): any {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (const ch of s) {
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        continue;
+      }
+      if (ch.charCodeAt(0) < 0x20) {
+        out += '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0');
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    out += ch;
+  }
+
+  return JSON.parse(out);
+}
+
 function rewriteTextToolCall(raw: string): string {
   try {
     const parsed = JSON.parse(raw);
@@ -120,7 +186,8 @@ function rewriteTextToolCall(raw: string): string {
       /** Parse one JSON blob into a normalised {name, args} pair, or null. */
       function parseSingleCall(s: string): { name: string; args: Record<string, unknown> } | null {
         try {
-          const obj = JSON.parse(s.trim());
+          const obj = lenientJsonParse(s.trim());
+          if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return null;
           const name = obj.name ?? obj.function?.name;
           if (typeof name !== 'string' || !name) return null;
           return { name, args: obj.arguments ?? obj.parameters ?? obj.function?.arguments ?? {} };
