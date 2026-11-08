@@ -115,6 +115,9 @@ describe('the embedded checks are reachable from the router config', () => {
     // `hookScriptsDir` and `codemapDir` are in the canonical interface in
     // types.ts but were MISSING from the copy in config.ts -- and the live
     // config file uses both. If the copy comes back, this fails.
+    //
+    // The drift was LIVE, not theoretical: both shipped config files set
+    // `codemapDir`, which the copy's declared type did not include.
     writeConfig({
       enabled: true,
       escalationThreshold: 0.45,
