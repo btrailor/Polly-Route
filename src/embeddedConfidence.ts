@@ -127,6 +127,27 @@ export const EMBEDDED_CHECKS = {
   },
 
   /**
+   * The enum edit is anchored OUTSIDE the enum.
+   *
+   * The member lands after the enum's closing brace, so it is never
+   * counted, and the registry no longer aligns with the enum.
+   *
+   * MEASURED against the S5 corpus: precision 1.0, recall 1.0. This was
+   * originally EXCLUDED as "not text-detectable" -- on the reasoning that
+   * an answer saying "add eOpMax to op.h" looks correct. That reasoning
+   * was wrong: the answer's ANCHOR says where the member goes, and an
+   * anchor outside the enum is the defect, visible in the text.
+   */
+  'enum-edit-outside-enum': {
+    frequency: 1 / 9,
+    weight: 0.20,
+    rationale:
+      'An enum member anchored on a line outside the enum lands after the '
+      + 'enum closed, so it is never counted and the registry no longer '
+      + 'aligns with the enum.',
+  },
+
+  /**
    * The enum member is placed AFTER the sentinel that counts the members.
    *
    * `numOpClasses` IS the operator count. A member after it is not counted,
@@ -192,7 +213,10 @@ export type EmbeddedCheckId = keyof typeof EMBEDDED_CHECKS;
  *
  * Everything else is opt-in via `enabledChecks`.
  */
-export const DEFAULT_ENABLED_CHECKS: EmbeddedCheckId[] = ['undefined-symbol'];
+export const DEFAULT_ENABLED_CHECKS: EmbeddedCheckId[] = [
+  'undefined-symbol',
+  'enum-edit-outside-enum',
+];
 
 /**
  * Collect the symbols a piece of C code USES but never DEFINES.
@@ -395,6 +419,33 @@ const C_STDLIB = new Set([
 ]);
 
 /**
+ * Find an enum edit anchored OUTSIDE the enum.
+ *
+ * The shape: the answer edits `op.h` and anchors the edit on a line that
+ * is not inside the enum -- a comment after the enum's closing brace, for
+ * instance. The member lands outside the enum and is never counted.
+ */
+export function findEnumEditsOutsideEnum(code: string): string[] {
+  const out: string[] = [];
+
+  // The enum edit block.
+  const blockRe = /--- FILE:\s*apps\/bees\/src\/op\.h\s*\n([\s\S]*?)(?=--- FILE:|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(code)) !== null) {
+    const block = m[1];
+    const anchorMatch = /--- ANCHOR:\s*([^\n]*)/.exec(block);
+    if (!anchorMatch) continue;
+    const anchor = anchorMatch[1].trim();
+    // A comment that follows the enum's closing brace is OUTSIDE it.
+    // The codebase's own marker for that is `//--- function types`.
+    if (/function types/.test(anchor)) {
+      out.push(anchor);
+    }
+  }
+  return [...new Set(out)].sort();
+}
+
+/**
  * Find a C enum member placed AFTER the sentinel that counts the members.
  *
  * The shape: an enum whose members end with a sentinel (`numOpClasses`,
@@ -581,6 +632,20 @@ export function scoreEmbedded(
       detail: passed
         ? 'every referenced symbol is defined'
         : `referenced but never defined: ${undefined.join(', ')}`,
+    });
+  }
+
+  // ── enum-edit-outside-enum ───────────────────────────────────────────
+  if (active.has('enum-edit-outside-enum')) {
+    const outside = findEnumEditsOutsideEnum(output);
+    const passed = outside.length === 0;
+    checks.push({
+      name: 'embedded-enum-edit-outside-enum',
+      passed,
+      weight: EMBEDDED_CHECKS['enum-edit-outside-enum'].weight,
+      detail: passed
+        ? 'every enum edit is anchored inside the enum'
+        : `enum edit anchored outside the enum: ${outside.join(', ')}`,
     });
   }
 

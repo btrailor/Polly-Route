@@ -239,10 +239,14 @@ describe('embedded confidence checks — they do not fire on good answers', () =
 // ─── The calibration discipline ───────────────────────────────────────────
 
 describe('the calibration discipline', () => {
-  test('only the shape with a measured frequency is on by default', () => {
-    // The corpus measured `undefined-symbol` at 5/9. Every other shape
-    // measured 0/9, so they are opt-in.
-    expect(DEFAULT_ENABLED_CHECKS).toEqual(['undefined-symbol']);
+  test('only the shapes with a measured frequency are on by default', () => {
+    // The corpus measured `undefined-symbol` at 4/9 and
+    // `enum-edit-outside-enum` at 1/9. Every other shape measured 0/9,
+    // so they are opt-in.
+    expect(DEFAULT_ENABLED_CHECKS).toEqual([
+      'undefined-symbol',
+      'enum-edit-outside-enum',
+    ]);
   });
 
   test('every check declares its measured frequency', () => {
@@ -335,7 +339,15 @@ describeCorpus('the S5 corpus', () => {
       expect(best.score).toBe(1.0);
       // Every answer with a dangling symbol must score below 1.0, and
       // every answer without one must score 1.0.
-      const dangling = new Set(['A-42', 'A-7', 'A-101', 'B-42']);
+      // The answers with a defect, across BOTH enabled shapes:
+      //   undefined-symbol        -> the answer references a symbol it
+      //                              never defines
+      //   enum-edit-outside-enum  -> the enum edit is anchored outside
+      //                              the enum, so the member is not counted
+      const dangling = new Set([
+        'A-42', 'A-7', 'A-101', 'B-42',   // undefined-symbol
+        'C-42',                            // enum-edit-outside-enum
+      ]);
       for (const s of scores) {
         expect({ label: s.label, isPerfect: s.score === 1.0 })
           .toEqual({ label: s.label, isPerfect: !dangling.has(s.label) });
@@ -370,8 +382,12 @@ describe('the embedded checks integrate into the main scorer', () => {
     // embedded check still runs (it is not prose-gated), but the score is
     // computed over a different set.
     const fenced = '```c\n' + DANGLING_ANSWER + '```';
+    // The escalation threshold that matters is the MAIN scorer's, not the
+    // embedded one -- the embedded checks fold into the same weighted
+    // score, and that score is compared against the main threshold.
     const signal = scoreOutput(fenced, {
-      embedded: { enabled: true, escalationThreshold: 0.95 },
+      escalationThreshold: 0.75,
+      embedded: { enabled: true, escalationThreshold: 0.45 },
     });
     expect(signal.shouldEscalate).toBe(true);
     const check = signal.checks.find(c => c.name === 'embedded-undefined-symbol')!;
