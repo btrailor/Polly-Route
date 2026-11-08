@@ -1,3 +1,4 @@
+import type { EmbeddedConfig } from './embeddedConfidence.js';
 import type http from 'http';
 
 export interface Message {
@@ -191,6 +192,15 @@ export interface ConfidenceCheck {
 export interface ConfidenceConfig {
   /** Master switch. When false, scoring is skipped and high confidence is returned. */
   enabled: boolean;
+  /**
+   * Embedded / C structural checks. When set, the scorer also runs the
+   * embedded checks and folds their result into the score.
+   *
+   * These are SEPARATE from the main checks because they are calibrated
+   * against a specific domain's real model output, and a check that has
+   * no evidence behind it is noise. See `src/embeddedConfidence.ts`.
+   */
+  embedded?: EmbeddedConfig;
   /** Score below which the router should escalate to the next provider. */
   escalationThreshold: number;
   /** Known imports / modules that are valid in the target codebase. */

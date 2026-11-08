@@ -22,6 +22,7 @@
  */
 
 import { ConfidenceSignal, ConfidenceCheck, ConfidenceConfig } from './types.js';
+import { scoreEmbedded } from './embeddedConfidence.js';
 import { execFileSync } from 'child_process';
 import { writeFileSync, unlinkSync, mkdirSync, statSync, readdirSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -391,6 +392,7 @@ export function scoreOutput(
     knownTypes: config?.knownTypes ?? DEFAULT_KNOWN_TYPES,
     hookScriptsDir: config?.hookScriptsDir,
     codemapDir: config?.codemapDir,
+    embedded: config?.embedded,
   };
 
   // If scoring is disabled, return a high-confidence passthrough.
@@ -768,6 +770,27 @@ export function scoreOutput(
       weight: 0.20,
       detail,
     });
+  }
+
+  // ── Embedded / C structural checks ────────────────────────────────────────
+  //
+  // These are OFF unless the caller configures them, because each one is
+  // calibrated against a specific domain's real model output. A check with
+  // no evidence behind it is noise, and noise in a confidence scorer means
+  // the router escalates on answers that were fine.
+  //
+  // When configured, the embedded checks are APPENDED to the main checks
+  // rather than scored separately, so the result is one auditable score.
+  if (cfg.embedded) {
+    const embedded = scoreEmbedded(output, cfg.embedded);
+    for (const c of embedded.checks) {
+      checks.push({
+        name: c.name,
+        passed: c.passed,
+        weight: c.weight,
+        detail: c.detail,
+      });
+    }
   }
 
   // ── Compute weighted score ────────────────────────────────────────────────
