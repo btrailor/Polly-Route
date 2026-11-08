@@ -71,6 +71,8 @@ export interface EmbeddedSignal {
   shouldEscalate: boolean;
 }
 
+import type { ContractConfig } from './embeddedContracts.js';
+
 export interface EmbeddedConfig {
   /** Master switch for the embedded checks. */
   enabled: boolean;
@@ -89,6 +91,11 @@ export interface EmbeddedConfig {
    * answer that uses the API without redefining it.
    */
   knownSymbols?: string[];
+  /**
+   * The structural CONTRACT checks -- a separate set, because they are
+   * calibrated differently. See `embeddedContracts.ts`.
+   */
+  contracts?: ContractConfig;
 }
 
 /**

@@ -23,6 +23,7 @@
 
 import { ConfidenceSignal, ConfidenceCheck, ConfidenceConfig } from './types.js';
 import { scoreEmbedded } from './embeddedConfidence.js';
+import { scoreContracts } from './embeddedContracts.js';
 import { execFileSync } from 'child_process';
 import { writeFileSync, unlinkSync, mkdirSync, statSync, readdirSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -790,6 +791,20 @@ export function scoreOutput(
         weight: c.weight,
         detail: c.detail,
       });
+    }
+
+    // The CONTRACT checks ride along with the symbol checks: they are the
+    // structural half of the embedded set. Both are off unless configured.
+    if (cfg.embedded.contracts) {
+      const contracts = scoreContracts(output, cfg.embedded.contracts);
+      for (const c of contracts.checks) {
+        checks.push({
+          name: c.name,
+          passed: c.passed,
+          weight: c.weight,
+          detail: c.detail,
+        });
+      }
     }
   }
 
