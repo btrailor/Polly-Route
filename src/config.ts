@@ -1,5 +1,19 @@
 import fs from 'fs';
 import path from 'path';
+import type { ConfidenceConfig } from './types.js';
+
+/**
+ * The confidence scorer's configuration is re-exported from the canonical
+ * definition in `types.ts` rather than restated here.
+ *
+ * It was a SECOND, hand-maintained copy, and the two had already drifted:
+ * this one was missing `hookScriptsDir` and `codemapDir`, both of which
+ * the live config file uses. A duplicated interface is a latent bug -- the
+ * copy that is not canonical silently stops describing what the config can
+ * contain, and the drift is invisible until someone reads the TYPE
+ * instead of the runtime.
+ */
+export type { ConfidenceConfig };
 
 export interface OllamaModel {
   id: string;
@@ -68,19 +82,6 @@ export interface ReliabilityConfig {
   minAttempts?: number;
   /** Days after which old reliability records are garbage collected. */
   gcDays?: number;
-}
-
-export interface ConfidenceConfig {
-  /** Master switch for structural confidence scoring. */
-  enabled: boolean;
-  /** Score below which the router should escalate to the next provider. */
-  escalationThreshold?: number;
-  /** Known imports / modules that are valid in the target codebase. */
-  knownImports?: string[];
-  /** Known API call signatures (e.g. function names) that are valid. */
-  knownApiCalls?: string[];
-  /** Known type names that are valid in the target codebase. */
-  knownTypes?: string[];
 }
 
 export interface Config {
