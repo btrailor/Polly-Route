@@ -36,6 +36,15 @@ import {
 // that need them are skipped when they are not. The corpus is the
 // calibration evidence; the synthetic cases below are the unit tests.
 
+// The ORIGINAL S5 corpus, produced by the pack BEFORE the codemap
+// grounding correction (`0a282ec`). It is kept because it is the corpus
+// the checks were originally calibrated on, and its answers still hold
+// defects the checks must catch.
+//
+// The CORRECTED corpus is in `aleph-s5-codemap-anchors` and is measured
+// in `embeddedConfidenceCorrectedCorpus.test.ts`. Between them the two
+// files cover both halves of the property that matters: fire on the
+// defects, stay silent on the correct answers.
 const CORPUS_DIR = '/Users/brettgershon/.openclaw/workspace/projects/syntaxis/validation-results/aleph-s5-demo';
 
 import { existsSync, readdirSync, readFileSync } from 'fs';

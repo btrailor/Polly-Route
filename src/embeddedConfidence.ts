@@ -109,16 +109,22 @@ export const EMBEDDED_CHECKS = {
   /**
    * The answer REFERENCES a symbol it never DEFINES.
    *
-   * Measured: 5 of 9 answers. Precision 1.0, recall 1.0 against the patched
-   * tree. This is the shape the model actually produces: it writes the
-   * registry entry that names `op_max_init` and `sizeof(op_max_t)`, and
-   * never writes the file that defines them. The result does not compile.
+   * Measured: 5 of 9 answers on the ORIGINAL S5 corpus, precision 1.0 and
+   * recall 1.0 against the patched tree. On the CORRECTED corpus
+   * (`aleph-s5-codemap-anchors`, after the codemap grounding correction)
+   * it is 1 of 5 — the pack arms stopped producing this defect, which is
+   * the correction working, not the check getting weaker. It still fires
+   * on the bare model's answer (B-42), which still has the defect.
+   *
+   * This is the shape the model actually produces: it writes the registry
+   * entry that names `op_max_init` and `sizeof(op_max_t)`, and never
+   * writes the file that defines them. The result does not compile.
    *
    * This is the highest-value check in the set, and it is the one the
    * corpus supports.
    */
   'undefined-symbol': {
-    frequency: 5 / 9,
+    frequency: 1 / 5,
     weight: 0.25,
     rationale:
       'A registry/descriptor entry that names an init function and a struct '
@@ -132,14 +138,16 @@ export const EMBEDDED_CHECKS = {
    * The member lands after the enum's closing brace, so it is never
    * counted, and the registry no longer aligns with the enum.
    *
-   * MEASURED against the S5 corpus: precision 1.0, recall 1.0. This was
+   * MEASURED against the S5 corpus: precision 1.0, recall 1.0. On the
+   * CORRECTED corpus it is 0 of 5 — the corrected pack no longer anchors
+   * an enum edit outside the enum. This was
    * originally EXCLUDED as "not text-detectable" -- on the reasoning that
    * an answer saying "add eOpMax to op.h" looks correct. That reasoning
    * was wrong: the answer's ANCHOR says where the member goes, and an
    * anchor outside the enum is the defect, visible in the text.
    */
   'enum-edit-outside-enum': {
-    frequency: 1 / 9,
+    frequency: 0 / 5,
     weight: 0.20,
     rationale:
       'An enum member anchored on a line outside the enum lands after the '
@@ -153,8 +161,8 @@ export const EMBEDDED_CHECKS = {
    * `numOpClasses` IS the operator count. A member after it is not counted,
    * so every array sized by it is the wrong length.
    *
-   * Measured: 0 of 9. Structurally sound; opt-in until a corpus says
-   * otherwise.
+   * Measured: 0 of 9 on the original corpus, 0 of 5 on the corrected
+   * one. Structurally sound; opt-in until a corpus says otherwise.
    */
   'enum-member-not-counted': {
     frequency: null,
@@ -168,7 +176,12 @@ export const EMBEDDED_CHECKS = {
    * A header the answer creates is never included where the codebase
    * includes headers.
    *
-   * Measured: 0 of 9. Structurally sound; opt-in.
+   * Measured: 0 of 5 on the corrected corpus. Structurally sound; opt-in.
+   *
+   * NOTE: this check counted every `FILE:` header as a CREATION before the
+   * corrected corpus was run, so it fired on the answer's own EDITS to
+   * `op.h` and `op_derived.h`. It now reads the `OP: create` marker. The
+   * original corpus's 2 of 9 was 2 false positives.
    */
   'include-missing': {
     frequency: null,
@@ -181,7 +194,23 @@ export const EMBEDDED_CHECKS = {
   /**
    * A source the answer creates is never added to the compiled list.
    *
-   * Measured: 0 of 9. Structurally sound; opt-in.
+   * Measured: 0 of 9 on the original corpus and 0 of 5 on the corrected
+   * one. Structurally sound; opt-in.
+   *
+   * NOTE: this check counted every `FILE:` header as a CREATION before
+   * the corrected corpus was run, so it fired on the answer's own EDIT
+   * to `op.c`. It now reads the `OP: create` marker, and it recognises
+   * a compiled-list entry that appears in a makefile edit's CODE even
+   * when the answer never writes the `CSRCS` header (which lives in the
+   * tree, not in the answer).
+   *
+   * The corrected corpus shows the LIMIT of this check. C-101's real
+   * defect is that its `config.mk` entry is anchored on a two-line
+   * block that is NOT adjacent in the tree, so the edit does not land
+   * and `op_max.c` is not compiled — but the entry IS present in the
+   * answer, and the answer text cannot show that the ANCHOR is wrong.
+   * That defect is a placement defect, and placement is the tree's
+   * business, not the text's.
    */
   'source-not-compiled': {
     frequency: null,
@@ -204,6 +233,20 @@ export const EMBEDDED_CHECKS = {
       'A path written relative to the repo root does not resolve from the '
       + 'make working directory, so the source is silently not compiled.',
   },
+  // NOTE on `makefile-path-not-app-dir`: 0 of 9 on the original corpus and
+  // 0 of 5 on the corrected one. It stays opt-in.
+  //
+  // Worth being precise about why it is zero in BOTH corpora: all 14
+  // answers in the two corpora write `$(APP_DIR)/src/ops/op_max.c`
+  // correctly. The malformed shapes this check looks for — `src/`
+  // dropped, or a repo-root-relative path — were produced during the
+  // CORRECTION WORK, in intermediate runs that were not kept as corpus.
+  //
+  // So the honest statement is not "the pack fixed it" but "no corpus
+  // answer has ever had it". That is the check's ideal state and also
+  // its measurement problem: a check with zero occurrences in every
+  // corpus cannot be distinguished from a check that never fires. It
+  // stays opt-in, and it keeps its synthetic unit test.
 } as const;
 
 export type EmbeddedCheckId = keyof typeof EMBEDDED_CHECKS;
@@ -233,6 +276,29 @@ export const DEFAULT_ENABLED_CHECKS: EmbeddedCheckId[] = [
 export function findUndefinedSymbols(code: string, knownSymbols: string[] = []): string[] {
   const known = new Set(knownSymbols);
 
+  // ── ANCHOR CONTEXT IS NOT A REFERENCE ──────────────────────────────────
+  //
+  // An edit block quotes the lines it is positioned against:
+  //
+  //     --- ANCHOR: .size = sizeof(op_linlin_t),
+  //         .init = &op_linlin_init,
+  //     --- CODE:
+  //         { .name = "MAX", ... }
+  //
+  // The anchor is EXISTING code, quoted so the edit can be placed. The
+  // symbols in it are defined already -- they live in the tree the
+  // answer is editing. Reading them as "referenced but never defined"
+  // flags the answer for quoting its own context.
+  //
+  // The corrected corpus caught this: C-101 quotes two existing
+  // registry entries to position its edit, and was flagged for
+  // `op_linlin_init`, `op_linlin_t`, `op_list4_init` and `op_list4_t` —
+  // all four of which exist in the tree. C-101 scored 19/21 on the tree
+  // measurement; its one real defect was in the makefile, not here.
+  //
+  // So: strip the anchor blocks before collecting USED symbols.
+  const scannable = stripAnchorBlocks(code);
+
   // ── USED: function pointers / addresses ────────────────────────────────
   //   &op_max_init        (a function pointer)
   //   op_max_init(...)    (a call)
@@ -240,17 +306,17 @@ export function findUndefinedSymbols(code: string, knownSymbols: string[] = []):
   const used = new Set<string>();
   const usedRe = /\b([A-Za-z_][A-Za-z0-9_]*)\s*(?=\()/g;
   let m: RegExpExecArray | null;
-  while ((m = usedRe.exec(code)) !== null) used.add(m[1]);
+  while ((m = usedRe.exec(scannable)) !== null) used.add(m[1]);
 
   const addrRe = /&\s*([A-Za-z_][A-Za-z0-9_]*)\b/g;
-  while ((m = addrRe.exec(code)) !== null) used.add(m[1]);
+  while ((m = addrRe.exec(scannable)) !== null) used.add(m[1]);
 
   // ── USED: type names in sizeof / casts ────────────────────────────────
   const sizeRe = /sizeof\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)/g;
-  while ((m = sizeRe.exec(code)) !== null) used.add(m[1]);
+  while ((m = sizeRe.exec(scannable)) !== null) used.add(m[1]);
 
   const castRe = /\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\*\s*\)/g;
-  while ((m = castRe.exec(code)) !== null) used.add(m[1]);
+  while ((m = castRe.exec(scannable)) !== null) used.add(m[1]);
 
   // ── LOCAL VARIABLES are not undefined symbols ─────────────────────────
   //
@@ -492,6 +558,99 @@ export function findUncountedEnumMembers(code: string): string[] {
 }
 
 /**
+ * Remove the ANCHOR blocks from an answer, leaving the rest.
+ *
+ * ── WHAT AN ANCHOR IS ───────────────────────────────────────────────────
+ *
+ * The edit format names the line an edit is positioned against:
+ *
+ *     --- ANCHOR: .size = sizeof(op_linlin_t),
+ *         .init = &op_linlin_init,
+ *     --- CODE:
+ *         { .name = "MAX", ... }
+ *
+ * The anchor is EXISTING code, quoted so the edit can be placed. It is
+ * context, not a reference to something the answer should have defined.
+ *
+ * The corrected corpus caught the cost of reading it as a reference:
+ * C-101 quotes two existing registry entries, and was flagged for
+ * `op_linlin_init`, `op_linlin_t`, `op_list4_init` and `op_list4_t` —
+ * every one of which exists in the tree it is editing.
+ *
+ * ── WHAT IS STRIPPED ────────────────────────────────────────────────────
+ *
+ * The text between an `--- ANCHOR:` line and the next `--- CODE:` line,
+ * or the end of that block. An answer that uses a different format has no
+ * anchor blocks, and nothing is stripped.
+ */
+function stripAnchorBlocks(code: string): string {
+  // An anchor block: `--- ANCHOR:` up to `--- CODE:`.
+  const withCode = code.replace(
+    /^--- ANCHOR:[^\n]*\n([\s\S]*?)(?=^--- CODE:)/gm,
+    '\n',
+  );
+  // An anchor block with no CODE section: up to the next FILE header.
+  return withCode.replace(
+    /^--- ANCHOR:[^\n]*\n([\s\S]*?)(?=^--- FILE:|\Z)/m,
+    '\n',
+  );
+}
+
+/**
+ * The files an answer CREATES, by extension.
+ *
+ * ── WHY THE `OP: create` MARKER IS REQUIRED ────────────────────────────
+ *
+ * An answer's edit blocks each name a file:
+ *
+ *     --- FILE: apps/bees/src/op.h
+ *     --- OP: insert_before
+ *     ...
+ *
+ * Every one of those headers names a file. But an answer that EDITS
+ * `op.h` did not create it, and cannot be missing an include of it — it
+ * is an existing file, already included by the files that need it.
+ *
+ * Counting every `FILE:` header as a creation made the checks report
+ * the answer's own edits as defects. The corrected corpus caught it:
+ * `include-missing` fired on all three complete answers, naming
+ * `op_derived.h` and `op.h`.
+ *
+ * So a creation is a block whose `OP:` is `create`. An answer that does
+ * not use the marker at all — a plain prose answer, or one in another
+ * format — falls back to the old behaviour, because there the only
+ * signal available is the `FILE:` line itself.
+ */
+function createdFiles(code: string, ext: '.h' | '.c'): string[] {
+  const out: string[] = [];
+
+  // Block form: `--- FILE: <path>` followed by `--- OP: create`.
+  const blockRe = /FILE:\s*[^\n]*\/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)\b([\s\S]*?)(?=\n--- FILE:|\n\n|$)/g;
+  let m: RegExpExecArray | null;
+  let sawOpMarker = false;
+  while ((m = blockRe.exec(code)) !== null) {
+    const name = m[1];
+    const body = m[2] || '';
+    const opMatch = /--- OP:\s*(\w+)/.exec(body);
+    if (opMatch) sawOpMarker = true;
+    // A block with no OP marker is only a creation if NO block in the
+    // answer carries one (see the doc comment).
+    if (opMatch && opMatch[1].toLowerCase() !== 'create') continue;
+    if (name.toLowerCase().endsWith(ext)) out.push(name);
+  }
+
+  // No marker anywhere: every FILE header is treated as a creation, which
+  // is the pre-fix behaviour and the only reading available.
+  if (!sawOpMarker) {
+    const fileRe = new RegExp('FILE:\\s*[^\\n]*\\/([A-Za-z0-9_.-]+' + ext.replace('.', '\\.') + ')\\b', 'g');
+    let f: RegExpExecArray | null;
+    while ((f = fileRe.exec(code)) !== null) out.push(f[1]);
+  }
+
+  return [...new Set(out)];
+}
+
+/**
  * Find a header the answer creates that is never included.
  *
  * The shape: the answer creates `op_foo.h`, and no include of it appears
@@ -500,13 +659,19 @@ export function findUncountedEnumMembers(code: string): string[] {
 export function findMissingIncludes(code: string): string[] {
   const created = new Set<string>();
 
-  // A file the answer creates: `FILE: .../op_foo.h` in an edit block, or a
-  // header guard that names it.
-  const fileRe = /FILE:\s*[^\n]*\/([A-Za-z0-9_.-]+\.h)\b/g;
-  let m: RegExpExecArray | null;
-  while ((m = fileRe.exec(code)) !== null) created.add(m[1]);
+  // A file the answer creates: `FILE: .../op_foo.h` in a CREATE block, or
+  // a header guard that names it.
+  //
+  // The `OP: create` marker matters. An answer that EDITS `op.h` and
+  // `op_derived.h` names those files in a `FILE:` header too, and
+  // counting them as creations reported them as "created but never
+  // included" -- a defect that does not exist, on answers that were
+  // complete. The corrected corpus caught it: the check fired on all
+  // three of the complete answers.
+  for (const f of createdFiles(code, '.h')) created.add(f);
 
   const guardRe = /#ifndef\s+_?([A-Za-z0-9_]+)_H_/g;
+  let m: RegExpExecArray | null;
   while ((m = guardRe.exec(code)) !== null) created.add(`${m[1]}.h`);
 
   // What is included.
@@ -524,6 +689,69 @@ export function findMissingIncludes(code: string): string[] {
 }
 
 /**
+ * Does the answer mention this source as an entry of a compiled list?
+ *
+ * ── THE SHAPE ───────────────────────────────────────────────────────────
+ *
+ * An answer that adds one entry to the compiled list writes a makefile
+ * edit block:
+ *
+ *     --- FILE: apps/bees/config.mk
+ *     --- OP: append_to_block
+ *     --- ANCHOR: \t$(APP_DIR)/src/scalers/scaler_short.c \
+ *     --- CODE:
+ *     \t$(APP_DIR)/src/ops/op_max.c \
+ *
+ * The list's header (`CSRCS += \`) is in the TREE, not in the answer.
+ * So the answer never says "CSRCS" — it says "here is the file I edited,
+ * and here is the entry I am adding to it".
+ *
+ * The entry is recognised by being a SOURCE PATH in a makefile edit
+ * block. The block is identified by its `FILE:` header naming a makefile
+ * (`config.mk`, `Makefile`, `*.mk`).
+ *
+ * ── WHY THE ANCHOR COUNTS TOO ──────────────────────────────────────────
+ *
+ * An answer may position its edit by quoting the line it inserts AFTER
+ * (`--- ANCHOR: ...scaler_short.c \`), and that quoted line is itself a
+ * compiled-list entry — an existing one, not the new one. Counting it
+ * would make the check miss a real defect: the answer's NEW entry could
+ * be absent while the ANCHOR's old entry is present.
+ *
+ * So: only the CODE of a makefile edit counts as the answer's own
+ * compiled-list entry. The anchor is context.
+ */
+function compiledEntryMentions(code: string, name: string): boolean {
+  // The lookahead must allow END-OF-LINE as well as end-of-string: the
+  // last block in an answer ends with a trailing newline, so `\Z` alone
+  // silently DROPPED it -- and the dropped block was the makefile edit
+  // that carries the compiled-list entry. The corrected corpus caught it
+  // (C-101's real defect) and the old corpus caught it too (C-s42).
+  const blockRe = /FILE:\s*[^\n]*\n--- OP:[\s\S]*?(?=\n--- FILE:|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(code)) !== null) {
+    const block = m[0];
+    const fileMatch = /FILE:\s*([^\n]*)/.exec(block);
+    if (!fileMatch) continue;
+    const file = fileMatch[1].trim();
+    // Only a makefile edit can carry a compiled-list entry.
+    if (!/(\.mk$|makefile)/i.test(file)) continue;
+    // Only the CODE counts -- the anchor is quoted existing context.
+    //
+    // The block order is FILE -> OP -> ANCHOR -> CODE, so the CODE
+    // section is everything after the `--- CODE:` line up to the next
+    // block. The anchor is BEFORE it, so it is excluded by construction.
+    const codeIdx = block.indexOf('--- CODE:');
+    if (codeIdx === -1) continue;
+    const body = block.slice(codeIdx + '--- CODE:'.length);
+    // The entry must name the source as a PATH, on its own line.
+    const entryRe = new RegExp('^[^\\n]*' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[^\\n]*$', 'm');
+    if (entryRe.test(body)) return true;
+  }
+  return false;
+}
+
+/**
  * Find a source the answer creates that is never added to a compiled list.
  *
  * The shape: the answer creates `op_foo.c`, and no compiled-list entry
@@ -532,17 +760,44 @@ export function findMissingIncludes(code: string): string[] {
 export function findUncompiledSources(code: string): string[] {
   const created = new Set<string>();
 
-  const fileRe = /FILE:\s*[^\n]*\/([A-Za-z0-9_.-]+\.c)\b/g;
-  let m: RegExpExecArray | null;
-  while ((m = fileRe.exec(code)) !== null) created.add(m[1]);
+  // Only CREATE blocks. See `findMissingIncludes` for why: an EDITED
+  // file is not a created source, and counting it as one reported the
+  // answer's own edits to `op.c` as "created but never compiled".
+  for (const f of createdFiles(code, '.c')) created.add(f);
 
   // A compiled list is a makefile fragment: `CSRCS += ...`.
   const compiledLists: string[] = [];
   const listRe = /(?:CSRCS|ASSRCS|SRCS)\s*\+?=([\s\S]*?)(?:\n\s*\n|\n[A-Z_]+\s*[+:?]?=|$)/g;
+  let m: RegExpExecArray | null;
   while ((m = listRe.exec(code)) !== null) compiledLists.push(m[1]);
 
+  // ── THE LIST HEADER CAN BE IN THE ANCHOR ───────────────────────────────
+  //
+  // An answer that adds ONE entry to the compiled list writes:
+  //
+  //     --- FILE: apps/bees/config.mk
+  //     --- OP: append_to_block
+  //     --- ANCHOR: \t$(APP_DIR)/src/scalers/scaler_short.c \
+  //     --- CODE:
+  //     \t$(APP_DIR)/src/ops/op_max.c \
+  //
+  // There is no `CSRCS` token anywhere in that answer — the list's header
+  // lives in the TREE, and the answer only quotes one line of it. So the
+  // list regex above finds nothing, the entry looks uncompiled, and a
+  // COMPLETE answer is reported as a defect.
+  //
+  // The old corpus had two such answers, both scored 21/21 on the tree
+  // measurement. The corrected corpus has one (C-101) whose defect is
+  // real, so a naive fix would swap one false positive for another.
+  //
+  // So the entry is looked for ANYWHERE in the answer: in a list the
+  // answer restates, in the CODE of a makefile edit, or in the ANCHOR of
+  // a makefile edit. What makes it a compiled-list entry rather than an
+  // arbitrary mention is that it is a SOURCE PATH ending in `.c` (or
+  // `.s`), inside a makefile edit block.
   const inAnyList = (name: string): boolean =>
-    compiledLists.some(list => list.includes(name));
+    compiledLists.some(list => list.includes(name))
+    || compiledEntryMentions(code, name);
 
   const missing: string[] = [];
   for (const src of created) {
