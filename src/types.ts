@@ -66,6 +66,21 @@ export type ModelTier = 'light' | 'medium' | 'heavy' | 'none' | 'cloud';
  * a cloud provider.
  */
 export interface RoutingMetadata {
+  /**
+   * Marks this request as test traffic.
+   *
+   * When true, the request is EXCLUDED from the metrics log and from the
+   * persona reliability window. Test suites deliberately probe failure paths
+   * -- an unresolvable model, a forced-local request that exceeds every
+   * budget -- and those synthetic failures must not be counted as evidence
+   * about a persona's real-world reliability.
+   *
+   * Measured 2026-11-14: 124 of the 137 "errors" the router had recorded
+   * over 30 days came from one Syntaxis test hitting the live router. That
+   * is 89% of every recorded failure, and it was silently shaping the
+   * reliability signal.
+   */
+  testTraffic?: boolean;
   /** Requested model class. */
   tier?: ModelTier;
   /** Exact model id (e.g. "qwen2.5:7b"). Overrides `tier`. */
