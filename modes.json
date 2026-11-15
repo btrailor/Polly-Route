@@ -42,7 +42,7 @@
         "maxComplexity": "MEDIUM"
       },
       "model": {
-        "primary": "ollama/qwen2.5:7b",
+        "primary": "ollama/qwen3:8b-ctx40k",
         "fallbacks": [
           "groq/llama-3.3-70b-versatile",
           "google/gemini-2.5-flash"
@@ -152,7 +152,7 @@
         "localFirst": true
       },
       "model": {
-        "primary": "ollama/qwen2.5-coder:32b",
+        "primary": "ollama/qwen3-coder:30b-ctx131k",
         "fallbacks": [
           "llamacpp-muse/muse-glimmer-30b"
         ]
@@ -187,7 +187,7 @@
         "localFirst": true
       },
       "model": {
-        "primary": "ollama/qwen2.5-coder:32b",
+        "primary": "ollama/qwen3-coder:30b-ctx131k",
         "fallbacks": [
           "llamacpp-muse/muse-glimmer-30b"
         ]
@@ -222,7 +222,7 @@
         "localFirst": true
       },
       "model": {
-        "primary": "ollama/qwen2.5-coder:32b",
+        "primary": "ollama/qwen3-coder:30b-ctx131k",
         "fallbacks": [
           "llamacpp-muse/muse-glimmer-30b"
         ]
