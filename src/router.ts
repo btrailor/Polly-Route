@@ -74,17 +74,37 @@ export function decideTarget(
 
 function pickLocalModel(
   ollama: OllamaAdapter,
+  llamacppAdapters: LlamacppAdapter[],
   complexity: Complexity,
   dispatchBody: RequestBody
-): ReturnType<OllamaAdapter['pickModel']> {
+): ReturnType<OllamaAdapter['pickModel']> | { llamacpp: true } {
   const chars = estimateChars(dispatchBody.messages);
   // Use the same real budget helper that the size guard uses. Do NOT apply
   // an extra multiplier here; pickModel already reserves output headroom via
   // maxCharsForContext. Adding 1.2x here created Defect 2: pickModel selected a
   // model that the guard then rejected, stranding requests on cloud.
-  if (complexity === 'LIGHT') return ollama.pickModel(chars);
-  if (complexity === 'MEDIUM') return ollama.pickModel(chars, 'medium');
-  return ollama.pickModel(chars, 'heavy');
+  const ollamaFit =
+    complexity === 'LIGHT'  ? ollama.pickModel(chars) :
+    complexity === 'MEDIUM' ? ollama.pickModel(chars, 'medium') :
+                              ollama.pickModel(chars, 'heavy');
+
+  // The LOCAL-vs-CLOUD decision must consider EVERY local endpoint, not just
+  // Ollama. Measured 2026-11-14 over 6,190 logged routing decisions:
+  // requests fitting the Ollama budget went to cloud 2.2% of the time;
+  // requests exceeding it went to cloud 77.1% of the time. But Muse Glimmer
+  // had served 1,474 completions against the Ollama 32B's 1,087 -- it is the
+  // primary local engine in practice -- while its guaranteed n_ctx never
+  // entered this decision, because llamacpp endpoints were only consulted
+  // later when the chain was BUILT (llamacpp-skip-size), long after the
+  // target had already been chosen.
+  const llamacppFit = llamacppAdapters.some(a => {
+    const max = a.maxChars();
+    return max === 0 || chars <= max;
+  });
+
+  if (ollamaFit) return ollamaFit;
+  if (llamacppFit) return { llamacpp: true };
+  return null;
 }
 
 /**
@@ -222,6 +242,16 @@ export async function buildChain(
   const ollamaOk = await ollama.isAvailable();
   const requestChars = estimateChars(body.messages);
 
+  // Build llamacpp adapters for any configured llama-server endpoints.
+  // llama-server guarantees n_ctx (unlike Ollama's unknown num_ctx), so we
+  // prefer it when available. Each endpoint is a separate local dispatch target.
+  //
+  // Built HERE, before the target is chosen, because the LOCAL-vs-CLOUD
+  // decision needs these budgets. Previously they were constructed after
+  // decideTarget() had already run, so a llama.cpp endpoint's guaranteed
+  // context never influenced whether a request could be served locally.
+  const llamacppAdapters = (config.llamacpp?.endpoints ?? []).map(ep => new LlamacppAdapter(ep, config.llamacpp));
+
   // Build a unified context list: vault chunks first, then the matching skill
   // procedure if the skill index covered the request domain, then conductor
   // domain context if a conductor manifest matched the request.
@@ -264,16 +294,16 @@ export async function buildChain(
     // decide whether the retrieved context is used.
     const useEnriched = contextChunks.length > 0 && complexity !== 'LIGHT';
     const dispatchBody = useEnriched ? enriched : body;
-    const fits = ollamaOk && pickLocalModel(ollama, complexity, dispatchBody) !== null;
+    const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, dispatchBody) !== null;
     target = decideTarget(complexity, vault, fits, skill, explicitCloud);
     localBody = dispatchBody;
   } else if (vault.confidence === 'ADJACENT') {
     if (complexity === 'LIGHT') {
-      const fits = ollamaOk && pickLocalModel(ollama, complexity, body) !== null;
+      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body) !== null;
       target = decideTarget(complexity, vault, fits, skill, explicitCloud);
       localBody = body;
     } else if (complexity === 'MEDIUM') {
-      const fits = ollamaOk && pickLocalModel(ollama, complexity, enriched) !== null;
+      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched) !== null;
       target = decideTarget(complexity, vault, fits, skill, explicitCloud);
       localBody = enriched;
     } else {
@@ -285,11 +315,11 @@ export async function buildChain(
       // Skill coverage fills the vault gap: route like ADJACENT using the
       // skill procedure as injected context.
       if (complexity === 'LIGHT') {
-        const fits = ollamaOk && pickLocalModel(ollama, complexity, body) !== null;
+        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body) !== null;
         target = decideTarget(complexity, vault, fits, skill, explicitCloud);
         localBody = body;
       } else if (complexity === 'MEDIUM') {
-        const fits = ollamaOk && pickLocalModel(ollama, complexity, enriched) !== null;
+        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched) !== null;
         target = decideTarget(complexity, vault, fits, skill, explicitCloud);
         localBody = enriched;
       } else {
@@ -298,7 +328,7 @@ export async function buildChain(
       }
     } else {
       if (complexity === 'LIGHT') {
-        const fits = ollamaOk && pickLocalModel(ollama, complexity, body) !== null;
+        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body) !== null;
         target = decideTarget(complexity, vault, fits, skill, explicitCloud);
         localBody = body;
       } else {
@@ -318,7 +348,7 @@ export async function buildChain(
     // Treat conductor context like ADJACENT vault knowledge for routing:
     // a local model with the manifest injected can handle MEDIUM tasks.
     if (target === 'CLOUD') {
-      const fits = ollamaOk && pickLocalModel(ollama, complexity, enriched) !== null;
+      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched) !== null;
       if (fits) {
         target = complexity === 'LIGHT' ? 'LOCAL' : 'LOCAL+CTX';
         localBody = enriched;
@@ -416,11 +446,6 @@ export async function buildChain(
     });
   };
 
-  // Build llamacpp adapters for any configured llama-server endpoints.
-  // llama-server guarantees n_ctx (unlike Ollama's unknown num_ctx), so we
-  // prefer it when available. Each endpoint is a separate local dispatch target.
-  const llamacppAdapters = (config.llamacpp?.endpoints ?? []).map(ep => new LlamacppAdapter(ep, config.llamacpp));
-
   // Chain-execution routing hints. `metadata.model` pins an exact model id and
   // wins over `metadata.tier`. `metadata.localOnly` strips the cloud fallback
   // chain so a local failure surfaces as an error instead of silently
@@ -498,13 +523,29 @@ export async function buildChain(
       const tierWeight = requestedTier !== undefined ? tierToWeight(requestedTier) : null;
       const localModel = tierWeight
         ? ollama.pickModel(localChars, tierWeight)
-        : pickLocalModel(ollama, complexity, localBody);
-      if (localModel) {
-        pushOllama(localModel, localBody);
-      } else if (llamacppAdapters.length === 0 || llamacppAdapters.every(a => {
+        : pickLocalModel(ollama, llamacppAdapters, complexity, localBody);
+
+      // A tier pin forces the LOCAL target, which OVERRIDES a correct CLOUD
+      // decision -- and decideTarget() only picks LOCAL when the request FITS
+      // a local budget. A tier-pinned request that does not fit any Ollama
+      // model used to end up with an empty local chain and a bare 502
+      // (measured 2026-11-02: a 90,089-char request with metadata.tier=light).
+      //
+      // The fix is the same as the untiered path: a llama.cpp endpoint with a
+      // large enough guaranteed n_ctx IS a valid local target. Measured
+      // 2026-11-14: Muse Glimmer's budget never entered this decision at all.
+      const llamacppTierFit = llamacppAdapters.some(a => {
         const maxChars = a.maxChars();
-        return maxChars > 0 && localChars > maxChars;
-      })) {
+        return maxChars === 0 || localChars <= maxChars;
+      });
+
+      if (localModel && !('llamacpp' in localModel)) {
+        pushOllama(localModel, localBody);
+      } else if (!localModel && !llamacppTierFit) {
+        // No Ollama model in this weight class fits AND no llama.cpp endpoint
+        // has a large enough guaranteed n_ctx. Log the same diagnostic the
+        // original condition produced: the original logged when there were no
+        // llamacpp adapters at all OR when every one of them was too small.
         log('local-request-exceeds-all-endpoints', { target, requestChars: localChars, ollamaModels: config.ollama.models.map(m => ({ id: m.id, budget: ollama.maxCharsFor(m.id) })) });
       }
     }

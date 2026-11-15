@@ -21,6 +21,7 @@ export interface DiagnosticResult {
 
 export interface OllamaShow {
   parameters?: string;
+  model_info?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -69,6 +70,35 @@ function extractParam(params: string | undefined, key: string): number | undefin
   if (!m) return undefined;
   const n = parseInt(m[1], 10);
   return Number.isNaN(n) ? undefined : n;
+}
+
+/**
+ * Read the model's native context length from /api/show.
+ *
+ * Ollama returns `parameters: ""` -- it never emits a num_ctx parameter --
+ * so the real value must come from `model_info["<arch>.context_length"]`.
+ * The old implementation read only `parameters`, so every Ollama model
+ * reported `effective num_ctx=unknown ... adequate=false` at every boot.
+ * That drove `contextAdequate=false` -> `const ok = contextAdequate` ->
+ * `reliabilityGuardActive()` returns false -> the persona reliability bias
+ * was PERMANENTLY disabled and never once applied to a route.
+ *
+ * Measured 2026-11-15: `default/planning` (0.45 success, n=283) and
+ * `default/coding` (0.56, n=401) both qualify for cloud bias and neither
+ * ever received it.
+ */
+function extractContextLength(show: OllamaShow): number | undefined {
+  const fromParams = extractParam(show.parameters, 'num_ctx');
+  if (fromParams !== undefined) return fromParams;
+
+  const info = show.model_info;
+  if (!info || typeof info !== 'object') return undefined;
+  for (const [key, value] of Object.entries(info)) {
+    if (!key.endsWith('.context_length')) continue;
+    const n = typeof value === 'number' ? value : Number(value);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return undefined;
 }
 
 /**
@@ -143,7 +173,7 @@ export async function diagnoseOllama(config: Config): Promise<DiagnosticResult> 
     if (showRes.status === 200) {
       try {
         const parsed = JSON.parse(showRes.body) as OllamaShow;
-        effectiveNumCtx = extractParam(parsed.parameters, 'num_ctx');
+        effectiveNumCtx = extractContextLength(parsed);
       } catch { /* fall through */ }
     }
 
