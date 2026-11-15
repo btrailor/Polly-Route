@@ -22,11 +22,14 @@ import { DEFAULT_OLLAMA_MODELS } from '../src/config';
 
 /** Approximate on-disk weight of a GGUF model, in GB. */
 const MODEL_SIZE_GB: Record<string, number> = {
+  // Sizes verified against the Ollama registry manifest API, 2026-11-15.
+  'qwen3:8b': 5.2,
+  'qwen3-coder:30b': 18.6,
   'qwen2.5:7b': 4.7,
   'qwen2.5-coder:32b': 19.9,
   'qwen2.5:72b': 47.4,
   'qwen2.5-coder:32b-8k': 19.9,
-  'muse-glimmer-30b': 19.0,
+  'muse-glimmer-30b': 16.8,
 };
 
 const PHYSICAL_RAM_GB = 64;
@@ -73,11 +76,13 @@ describe('default local model roster', () => {
   });
 
   test('the heavy tier is served by a model proven capable of agentic work', () => {
-    // The 32B coder produces correct, idiomatic code for realistic agentic
-    // tasks in ~24s (measured 2026-10-25). A larger model is not required for
-    // the heavy class, and demanding one caused the unified-memory crash.
+    // Qwen3-Coder-30B-A3B replaced the dense Qwen2.5-Coder-32B on
+    // 2026-11-15: 18.6 GB (smaller), 262,144 native context, and 3.3B of
+    // 30.5B params active per token. Verified live: correct answer,
+    // non-thinking mode. A larger model is not required for the heavy class,
+    // and demanding one caused the unified-memory crash.
     const heavy = models.find(m => m.weight === 'heavy');
-    expect(heavy?.id).toBe('qwen2.5-coder:32b');
+    expect(heavy?.id).toBe('qwen3-coder:30b');
   });
 
   test('no model in the default roster exceeds half the physical RAM', () => {

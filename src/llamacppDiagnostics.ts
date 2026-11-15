@@ -14,6 +14,23 @@ export interface LlamacppEndpoint {
   baseUrl: string;   // e.g. http://127.0.0.1:4210
   model: string;     // alias served, e.g. qwen2.5-coder:32b
   minCtx: number;    // minimum acceptable n_ctx for this endpoint's role
+  /**
+   * The endpoint's ACTUAL context window, when it is known.
+   *
+   * Two uses:
+   *  1. Endpoints that are OpenAI-compatible but NOT llama.cpp (e.g. the
+   *     Colibri server on :8000) do not expose llama.cpp's GET /props, so
+   *     the probe cannot discover their n_ctx. Declaring it here lets them
+   *     be used as local endpoints at all.
+   *  2. The adapter budgets against this value rather than `minCtx`, so a
+   *     request is never promised more context than the server actually has.
+   *
+   * `minCtx` remains a GATE (is this endpoint adequate for its role?); `nCtx`
+   * is the BUDGET (how much can it actually take?). They must not be
+   * conflated -- conflating them is how a router ends up accepting a
+   * 253,952-char request against a server holding 16,384.
+   */
+  nCtx?: number;
   timeoutMs?: number; // optional per-endpoint dispatch timeout override
   charsPerToken?: number; // optional per-endpoint chars-per-token ratio
   headroomTokens?: number; // optional per-endpoint output headroom
@@ -43,6 +60,14 @@ export async function probeLlamacppEndpoint(
   ep: LlamacppEndpoint,
   timeoutMs = 2000,
 ): Promise<LlamacppProbeResult> {
+  // An endpoint that declares its actual context does not need the llama.cpp
+  // /props probe -- some local servers are OpenAI-compatible only.
+  if (ep.nCtx !== undefined) {
+    const adequate = ep.nCtx >= ep.minCtx;
+    return { endpoint: ep, reachable: true, nCtx: ep.nCtx, adequate,
+      detail: `llamacpp ${ep.model}: n_ctx=${ep.nCtx} declared, min=${ep.minCtx}, adequate=${adequate}` };
+  }
+
   const url = new URL('/props', ep.baseUrl).toString();
   const res = await httpGetJson(url, timeoutMs);
   if (res.status !== 200) {

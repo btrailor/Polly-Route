@@ -158,18 +158,34 @@ export interface Config {
  * `GGML_ASSERT([rsets->data count] == 0)`, and the router's fallback chain
  * silently hands the request to a cloud provider (ollamapro/kimi-k2.7-code).
  *
- * The 32B is proven capable of the heavy tier — it produces correct, idiomatic
- * code for realistic agentic tasks in ~24s. A 72B can still be used, but it
- * must not be *demanded* while a smaller model is resident; put it in
- * `config.json` as a cold fallback rather than in the default heavy slot.
+ * Superseded 2026-11-15 by Qwen3-Coder-30B-A3B: 18.6 GB on disk (1.3 GB
+ * SMALLER than the dense 32B it replaces), 262,144 native context (run at
+ * 131,072 -- see below), and only 3.3B of 30.5B parameters active per token
+ * versus the dense 32B's 32B. Verified live 2026-11-15: correct answer,
+ * non-thinking mode (empty thinking field).
+ *
+ * contextTokens is 131,072, not the native 262,144: this model's KV cache
+ * is 52,224 B/token (48 layers, 4 KV heads), which is 1.8x Muse Glimmer's.
+ * At 262,144 that is 13.69 GB of KV on top of 18.6 GB of weights = 32.3 GB
+ * -- unsafe alongside Muse's 17 GB on a 64 GB machine. At 131,072 it is
+ * 6.85 GB KV + 18.6 GB = 25.5 GB.
+ *
+ * The 131,072 is an OPERATING POINT chosen for the memory budget, not a
+ * property of the model -- its native context is 262,144 (verified from
+ * /api/show: qwen3moe.context_length). Raising it needs the KV math above
+ * re-run against whatever else is resident. Do not "fix" it upward because
+ * the native value is higher.
+ *
+ * qwen3:8b's native context is 40,960 (qwen3.context_length), not the
+ * 32,768 its predecessor advertised.
  *
  * Duplicate ids are safe: OllamaAdapter.fits() and timeoutMsFor() both resolve
  * by model id, so a repeated id behaves like a distinct weight class entry.
  */
 export const DEFAULT_OLLAMA_MODELS: OllamaModel[] = [
-  { id: 'qwen2.5:7b',        name: 'Qwen 2.5 7B',         maxChars:  28000, weight: 'light',  contextTokens: 32768 },
-  { id: 'qwen2.5-coder:32b', name: 'Qwen 2.5 Coder 32B',  maxChars: 112000, weight: 'medium', contextTokens: 32768 },
-  { id: 'qwen2.5-coder:32b', name: 'Qwen 2.5 Coder 32B (heavy tier)', maxChars: 112000, weight: 'heavy', contextTokens: 32768 },
+  { id: 'qwen3:8b',        name: 'Qwen3 8B',            maxChars:  28000, weight: 'light',  contextTokens: 40960 },
+  { id: 'qwen3-coder:30b', name: 'Qwen3 Coder 30B-A3B', maxChars: 112000, weight: 'medium', contextTokens: 131072 },
+  { id: 'qwen3-coder:30b', name: 'Qwen3 Coder 30B-A3B (heavy tier)', maxChars: 112000, weight: 'heavy', contextTokens: 131072 },
 ];
 
 // Provider ids that share a single secret file. The map key is the provider id

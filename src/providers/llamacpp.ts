@@ -31,10 +31,19 @@ export class LlamacppAdapter {
     return `llamacpp/${this.endpoint.model}`;
   }
 
-  /** Safe character budget for this endpoint, using the shared chars/token estimate. */
+  /**
+   * Safe character budget for this endpoint.
+   *
+   * Budgets against the endpoint's ACTUAL context (`nCtx`) when known, and
+   * only falls back to `minCtx` otherwise. `minCtx` is a minimum-acceptable
+   * gate, not a statement about what the server can actually hold -- using it
+   * as the budget is how a router promises 253,952 chars to a server holding
+   * 16,384 and truncates the response mid-generation.
+   */
   maxChars(): number {
+    const ctx = this.endpoint.nCtx ?? this.endpoint.minCtx;
     return maxCharsForContext(
-      this.endpoint.minCtx,
+      ctx,
       this.endpoint.charsPerToken ?? this.defaults?.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN,
       this.endpoint.headroomTokens ?? this.defaults?.headroomTokens ?? CONTEXT_HEADROOM_TOKENS,
     );
