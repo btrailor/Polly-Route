@@ -80,10 +80,10 @@
         "localFirst": false
       },
       "model": {
-        "primary": "openrouter/qwen/qwen3-235b-a22b",
+        "primary": "openrouter/qwen/qwen3.7-plus",
         "fallbacks": [
-          "google/gemini-3.1-pro-preview",
-          "openrouter/deepseek/deepseek-chat-v3-0324"
+          "ollamapro/muse-spark-open",
+          "ollamapro/kimi-k2.7-code"
         ]
       },
       "tools": {
@@ -154,7 +154,7 @@
       "model": {
         "primary": "ollama/qwen2.5-coder:32b",
         "fallbacks": [
-          "ollama/qwen2.5:72b"
+          "llamacpp-muse/muse-glimmer-30b"
         ]
       },
       "tools": {
@@ -189,7 +189,7 @@
       "model": {
         "primary": "ollama/qwen2.5-coder:32b",
         "fallbacks": [
-          "ollama/qwen2.5:72b"
+          "llamacpp-muse/muse-glimmer-30b"
         ]
       },
       "tools": {
@@ -223,7 +223,9 @@
       },
       "model": {
         "primary": "ollama/qwen2.5-coder:32b",
-        "fallbacks": []
+        "fallbacks": [
+          "llamacpp-muse/muse-glimmer-30b"
+        ]
       },
       "tools": {
         "allow": [
