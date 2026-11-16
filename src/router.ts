@@ -15,6 +15,19 @@ import { contractTranslate, DEFAULT_LOCAL_SURFACE } from './contractTranslation.
 import { maxCharsForContext } from './config.js';
 import { reliabilityGuardActive } from './reliabilityGuard.js';
 
+/**
+ * Tools that a caller explicitly granted to a subagent run via
+ * `toolsAlsoAllow`, and which the launcher's prompt then requires the worker
+ * to call. Stripping these on the LOCAL path makes the worker protocol
+ * uncallable and aborts the turn after 3 identical tool failures.
+ * Keep them even though they are absent from DEFAULT_LOCAL_SURFACE.
+ */
+const PROTOCOL_TOOL_NAMES = [
+  'workboard_heartbeat',
+  'workboard_complete',
+  'workboard_block',
+];
+
 function log(msg: string, meta?: object) {
   const s = meta ? ' ' + JSON.stringify(meta) : '';
   console.log(`[${new Date().toISOString()}] ${msg}${s}`);
@@ -195,7 +208,7 @@ function buildLocalOnlyChain(
  * to the local model, where translation would have reduced 40 tools to the
  * ~9 in DEFAULT_LOCAL_SURFACE.
  */
-function translateForLocal(
+export function translateForLocal(
   body: RequestBody,
   modelId: string,
   contextTokens?: number,
@@ -210,19 +223,28 @@ function translateForLocal(
   // filesystem-exploration agents keep working.
   const toolNames = (body.tools ?? []).map((t: any) => t.function?.name).filter(Boolean);
   const agentHasExec = toolNames.includes('exec');
-  const localSurface = agentHasExec
-    ? [...DEFAULT_LOCAL_SURFACE, 'exec']
-    : DEFAULT_LOCAL_SURFACE;
+
+  // Build the local surface: start with the defaults, add exec if the agent
+  // has it, then preserve any PROTOCOL tools the caller explicitly granted.
+  // Protocol tools (workboard_*) are required by the Workboard launcher prompt
+  // but are absent from DEFAULT_LOCAL_SURFACE — without this, the LOCAL path
+  // strips them and the worker can never heartbeat or complete.
+  const localSurface = new Set<string>(DEFAULT_LOCAL_SURFACE);
+  if (agentHasExec) localSurface.add('exec');
+  const keptProtocolTools = PROTOCOL_TOOL_NAMES.filter(name => toolNames.includes(name));
+  for (const name of keptProtocolTools) localSurface.add(name);
+
   const translated = contractTranslate(
     body.messages ?? [],
     body.tools ?? [],
-    { localSurface, maxTokens: Math.floor(maxChars / 4), model: modelId },
+    { localSurface: [...localSurface], maxTokens: Math.floor(maxChars / 4), model: modelId },
   );
   log('contract-translation', {
     model: modelId,
     removedTools: translated.removedTools.length,
     compressed: translated.compressed,
     estimatedTokens: translated.estimatedTokens,
+    keptProtocolTools,
   });
   return { ...body, messages: translated.messages, tools: translated.tools };
 }
