@@ -82,6 +82,7 @@
       "model": {
         "primary": "openrouter/qwen/qwen3.7-plus",
         "fallbacks": [
+          "inkling-2-small",
           "ollamapro/muse-spark-open",
           "ollamapro/kimi-k2.7-code"
         ]
