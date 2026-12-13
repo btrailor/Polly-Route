@@ -24,6 +24,8 @@ import { resolveMode, RequestMetadata } from './modes/resolver.js';
 import { applyModeToRequest, AgentToolPolicy } from './modes/apply.js';
 import { findModeCommandInMessages } from './modes/parser.js';
 import { ModesConfig } from './modes/schema.js';
+import { assertSurfaceCoverage } from './surfaceCoverage.js';
+import { validateToolCalls, stripUnknownToolCalls } from './toolCallValidation.js';
 
 const config = loadConfig();
 const modesConfig: ModesConfig = loadModesConfig();
@@ -615,8 +617,36 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
         });
 
         {
-          const { rawBody, usage } = buffered;
+          const { rawBody: rawBodyRaw, usage } = buffered;
           const ms = Date.now() - startMs;
+
+          // ── Tool-call validation ──
+          // A model may emit a tool call for a tool that was NOT dispatched to
+          // it (hallucination, or a tool removed by mode policy). Forwarding
+          // such a call gives OpenClaw an unexecutable tool call: the turn
+          // burns retries and eventually aborts. Strip the unexecutable calls
+          // and log them; if nothing executable remains, treat the local
+          // attempt as failed so the chain can escalate.
+          //
+          // The dispatched set is the TRANSLATED body the model actually
+          // received (`entry.requestBody?.tools`), not the original request.
+          let rawBody = rawBodyRaw;
+          let strippedUnknownTools = false;
+          if (isLocal) {
+            const dispatchedTools = entry.requestBody?.tools;
+            const validation = validateToolCalls(rawBody, dispatchedTools);
+            if (validation.unknownToolNames.length > 0) {
+              log('tool-call-unknown', {
+                provider: entry.name,
+                unknownTools: validation.unknownToolNames,
+                dispatchedTools: (dispatchedTools ?? []).map((t: any) => t.function?.name).filter(Boolean),
+                totalToolCalls: validation.totalToolCalls,
+              });
+              const stripped = stripUnknownToolCalls(rawBody, dispatchedTools);
+              rawBody = stripped.body;
+              strippedUnknownTools = stripped.removed.length > 0;
+            }
+          }
 
           // ── Confidence scoring: structural signal for router escalation ──
           // Score the local model's output. If confidence is low and there
@@ -669,6 +699,30 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
 
           if (escalateToNext) {
             continue;
+          }
+
+          // An unexecutable-only response is a failed local attempt, not an
+          // answer. Escalate to the next provider in the chain instead of
+          // returning a message with no content and no executable tool call.
+          if (strippedUnknownTools) {
+            const postStrip = validateToolCalls(rawBody, entry.requestBody?.tools);
+            if (postStrip.totalToolCalls === 0) {
+              log('tool-call-unknown-escalate', {
+                provider: entry.name,
+                reason: 'no executable tool calls remain after stripping',
+              });
+              if (persona && taskType && !isTestTraffic) {
+                recordReliability({
+                  ts: new Date().toISOString(),
+                  persona,
+                  task_type: taskType,
+                  provider: entry.name,
+                  success: false,
+                  failure_class: 'ambiguous',
+                }, config);
+              }
+              continue;
+            }
           }
 
           res.writeHead(upstream.statusCode ?? 200, { ...headers, 'content-length': Buffer.byteLength(rawBody).toString() });

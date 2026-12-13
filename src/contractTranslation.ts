@@ -13,6 +13,7 @@
  *   I5 — Token budget respected: translated request fits model window
  *   I6 — Local surface is a strict subset of original tools
  *   I7 — Deterministic: same inputs always produce same output
+ *   I8 — Surface coverage: all non-denied tools from the caller must survive translation
  */
 
 import { Message, Tool } from './types.js';

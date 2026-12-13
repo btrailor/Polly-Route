@@ -40,12 +40,12 @@ function makeTool(name: string) {
 }
 
 describe('contract translation reaches the local model', () => {
-  test('the tool surface sent to the local model is REDUCED, not the full set', async () => {
+  test('the tool surface sent to the local model is the FULL caller set, not a reduced one', async () => {
     const { buildChain } = await import('../src/router.js');
 
     let dispatched: any = null;
 
-    // A request with far more tools than the local surface allows.
+    // A request with far more tools than the old DEFAULT_LOCAL_SURFACE allowlist.
     const manyTools = [
       ...DEFAULT_LOCAL_SURFACE.map((t) => makeTool(t)),
       ...Array.from({ length: 31 }, (_, i) => makeTool(`extra_tool_${i}`)),
@@ -91,16 +91,18 @@ describe('contract translation reaches the local model', () => {
       expect(dispatched).not.toBeNull();
       const sentToolNames = (dispatched.tools ?? []).map((t: any) => t.function.name);
 
-      // The whole point: the model receives a REDUCED tool set.
-      expect(sentToolNames.length).toBeLessThan(manyTools.length);
-      expect(sentToolNames.length).toBeLessThanOrEqual(DEFAULT_LOCAL_SURFACE.length + 1); // +1 for exec
-      expect(sentToolNames).not.toContain('extra_tool_0');
+      // PASS-THROUGH (I8): the model receives the caller's FULL tool set.
+      // The old contract reduced this to DEFAULT_LOCAL_SURFACE, which silently
+      // stripped tools the agent actually needed (progress_card, workboard_*).
+      expect(sentToolNames.length).toBe(manyTools.length);
+      expect(sentToolNames).toContain('extra_tool_0');
+      expect(sentToolNames).toContain('extra_tool_30');
     } finally {
       spy.mockRestore();
     }
   });
 
-  test('the system prompt sent to the local model states the reduced surface', async () => {
+  test('the system prompt sent to the local model states the full surface', async () => {
     const { buildChain } = await import('../src/router.js');
 
     let dispatched: any = null;
@@ -147,11 +149,15 @@ describe('contract translation reaches the local model', () => {
 
       // The rewrite must be visible to the model.
       expect(systemText).toContain('You have access to the following tools ONLY');
-      // The removed tool must NOT be offered as available. It is deliberately
-      // named in the "NOT available" note so the model stops calling it.
+      // Under PASS-THROUGH (I8) every caller tool is dispatched, so
+      // `secret_tool` IS available and must be named as such. The old
+      // contract stripped it and named it in the "NOT available" note.
       const availableLine = systemText.split('Available tools:')[1]?.split('\n')[0] ?? '';
-      expect(availableLine).not.toContain('secret_tool');
-      expect(systemText).toContain('NOT available in this context');
+      expect(availableLine).toContain('secret_tool');
+      // Nothing was removed, so there must be no "NOT available" disclaimer
+      // naming the dispatched tool as off-limits.
+      const notAvail = systemText.split('Available tools:')[1] ?? '';
+      expect(notAvail).not.toContain('NOT available in this context');
     } finally {
       spy.mockRestore();
     }

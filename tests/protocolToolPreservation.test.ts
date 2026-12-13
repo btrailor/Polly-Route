@@ -98,10 +98,11 @@ describe('Protocol tool preservation on LOCAL path (Defect A)', () => {
     expect(keptNames).toContain('workboard_block');
   });
 
-  test('non-protocol extras (message, web_search) are still removed', () => {
+  test('non-protocol extras (message, web_search) are now PRESERVED', () => {
     const keptNames = translated.tools!.map(t => t.function.name);
-    expect(keptNames).not.toContain('message');
-    expect(keptNames).not.toContain('web_search');
+    // These tools should now be preserved due to pass-through semantics
+    expect(keptNames).toContain('message');
+    expect(keptNames).toContain('web_search');
   });
 
   test('system prompt lists workboard_* as available, not as unavailable', () => {

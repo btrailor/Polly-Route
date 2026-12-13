@@ -1,5 +1,5 @@
 import http from 'http';
-import { RequestBody, Complexity, VaultSignal, SkillSignal, ConductorSignal, RoutingTarget, RoutingPlan, ChainEntry, ModelTier, RoutingMetadata } from './types.js';
+import { RequestBody, Complexity, VaultSignal, SkillSignal, ConductorSignal, RoutingTarget, RoutingPlan, ChainEntry, ModelTier, RoutingMetadata, Tool } from './types.js';
 import { Config, ProviderConfig, providerIsConfigured, OllamaModel } from './config.js';
 import { OllamaAdapter } from './providers/ollama.js';
 import { groqAdapter, cerebrasAdapter, deepseekAdapter, openrouterFreeAdapter, googleAdapter, mistralAdapter, openrouterAdapter, ollamaProAdapter } from './providers/cloud.js';
@@ -8,10 +8,11 @@ import { glmAdapter } from './providers/glm.js';
 import { qwenAdapter } from './providers/qwen.js';
 import { copilotAdapter } from './providers/copilot.js';
 import { LlamacppAdapter } from './providers/llamacpp.js';
-import { injectVaultContext, estimateChars } from './injector.js';
+import { injectVaultContextMerged, estimateChars } from './injector.js';
 import { isProviderAvailable } from './budget.js';
 import { adjustTargetByReliability } from './reliability.js';
 import { contractTranslate, DEFAULT_LOCAL_SURFACE } from './contractTranslation.js';
+import { assertSurfaceCoverage } from './surfaceCoverage.js';
 import { maxCharsForContext } from './config.js';
 import { reliabilityGuardActive } from './reliabilityGuard.js';
 
@@ -21,6 +22,9 @@ import { reliabilityGuardActive } from './reliabilityGuard.js';
  * to call. Stripping these on the LOCAL path makes the worker protocol
  * uncallable and aborts the turn after 3 identical tool failures.
  * Keep them even though they are absent from DEFAULT_LOCAL_SURFACE.
+ *
+ * Under pass-through semantics, these tools survive automatically,
+ * so this constant is now only used for mode-deny logic (to know what to ADD back).
  */
 const PROTOCOL_TOOL_NAMES = [
   'workboard_heartbeat',
@@ -231,6 +235,12 @@ function buildLocalOnlyChain(
  * 2026-10-29: a request with 40 tools sent 2,237 tokens of tool definitions
  * to the local model, where translation would have reduced 40 tools to the
  * ~9 in DEFAULT_LOCAL_SURFACE.
+ *
+ * NEW SEMANTICS:
+ * - PASS-THROUGH AS THE DEFAULT (I8)
+ * - The caller's original tool list is preserved, minus any tools denied by mode policy
+ * - This is the only point where the router strips tools for the LOCAL path
+ * - The router must NOT re-derive a tool allowlist from its own hardcoded list
  */
 export function translateForLocal(
   body: RequestBody,
@@ -243,35 +253,68 @@ export function translateForLocal(
     'qwen2.5:72b': 32768,
   }[modelId] ?? 8192);
   const maxChars = maxCharsForContext(tokens);
-  // Agent-aware: if the agent's tool profile includes exec, preserve it so
-  // filesystem-exploration agents keep working.
-  const toolNames = (body.tools ?? []).map((t: any) => t.function?.name).filter(Boolean);
-  const agentHasExec = toolNames.includes('exec');
 
-  // Build the local surface: start with the defaults, add exec if the agent
-  // has it, then preserve any PROTOCOL tools the caller explicitly granted.
-  // Protocol tools (workboard_*) are required by the Workboard launcher prompt
-  // but are absent from DEFAULT_LOCAL_SURFACE — without this, the LOCAL path
-  // strips them and the worker can never heartbeat or complete.
-  const localSurface = new Set<string>(DEFAULT_LOCAL_SURFACE);
-  if (agentHasExec) localSurface.add('exec');
-  const keptProtocolTools = PROTOCOL_TOOL_NAMES.filter(name => toolNames.includes(name));
-  for (const name of keptProtocolTools) localSurface.add(name);
+  // NEW: Pass through the tools as provided by the caller, minus any denied by mode policy.
+  // Mode policy already computed this set in `applyModeToRequest` before routing.
+  const toolNames = (body.tools ?? []).map((t: any) => t.function?.name).filter(Boolean);
+  
+  // The router must NOT re-derive a tool allowlist from its own hardcoded list.
+  // Instead, it preserves the original tools and lets `contractTranslate` do
+  // the work of stripping only what mode policy explicitly denied.
 
   const translated = contractTranslate(
     body.messages ?? [],
     body.tools ?? [],
-    { localSurface: [...localSurface], maxTokens: Math.floor(maxChars / 4), model: modelId },
+    { localSurface: toolNames, maxTokens: Math.floor(maxChars / 4), model: modelId },
   );
+  
   log('contract-translation', {
     model: modelId,
     removedTools: translated.removedTools.length,
     compressed: translated.compressed,
     estimatedTokens: translated.estimatedTokens,
-    keptProtocolTools,
+    // Note: in pass-through mode, `keptProtocolTools` is not applicable
+    // because the protocol tools were already preserved by the caller.
   });
+
+  // I8 — Surface coverage. Every tool the caller carried must survive to the
+  // dispatched body. `body` here is the caller's body AFTER applyModeToRequest
+  // has already removed mode-denied tools, so a denied tool is absent from the
+  // original set entirely and never counts as "lost".
+  //
+  // This is the tripwire that would have caught the original defect: before
+  // the pass-through fix, `progress_card` was dropped here every time and
+  // nothing reported it. A violation is logged, not acted on — pass-through
+  // means the lost set is always empty, and if it is not, the strip that
+  // caused it needs to be found.
+  enforceI8(body.tools ?? [], translated.tools, []);
+
   return { ...body, messages: translated.messages, tools: translated.tools };
 }
+
+/**
+ * I8 enforcement: check that all non-denied tools from the original request
+ * survived to the dispatched body.
+ *
+ * Logged, never acted on: the pass-through contract guarantees the lost set
+ * is empty, so a non-empty set means a tool was stripped somewhere upstream
+ * and needs to be found rather than silently repaired here.
+ */
+export function enforceI8(
+  originalTools: Tool[],
+  dispatchedTools: Tool[],
+  deniedTools: string[]
+): void {
+  const lost = assertSurfaceCoverage(originalTools, dispatchedTools, deniedTools);
+  if (lost.size > 0) {
+    log('surface-coverage-violation', {
+      lostTools: Array.from(lost),
+      originalCount: originalTools.length,
+      dispatchedCount: dispatchedTools.length,
+    });
+  }
+}
+
 
 export async function buildChain(
   body: RequestBody,
@@ -308,8 +351,13 @@ export async function buildChain(
     ...(conductor.matched && conductor.contextBlock ? [conductor.contextBlock] : []),
   ];
 
+  // Merge vault context into the request's existing system message rather
+  // than appending a second one. Some local backends (colibri, port 8000)
+  // accept exactly ONE system message and require it first — appending a
+  // second made every vault-carrying request fail with
+  // 400 "System message must be at the beginning." See injectVaultContextMerged.
   const enriched = contextChunks.length
-    ? injectVaultContext(body, contextChunks)
+    ? injectVaultContextMerged(body, contextChunks)
     : body;
 
   // Decide the frontier-gate target. Fit checks use the actual model class
