@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { ConfidenceConfig } from './types.js';
+import type { LlamacppEndpoint } from './llamacppDiagnostics.js';
 
 /**
  * The confidence scorer's configuration is re-exported from the canonical
@@ -26,6 +27,8 @@ export interface OllamaModel {
   charsPerToken?: number;
   /** Per-model output headroom override (tokens). */
   headroomTokens?: number;
+  /** When false, this model is skipped for agentic tool-use requests. Defaults to true. */
+  supportsToolUse?: boolean;
 }
 
 export interface ProviderConfig {
@@ -136,14 +139,7 @@ export interface Config {
     /** Global defaults applied to every endpoint. */
     charsPerToken?: number;
     headroomTokens?: number;
-    endpoints: {
-      baseUrl: string;
-      model: string;
-      minCtx: number;
-      timeoutMs?: number;
-      charsPerToken?: number;
-      headroomTokens?: number;
-    }[];
+    endpoints: LlamacppEndpoint[];
   };
 }
 

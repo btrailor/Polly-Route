@@ -2,7 +2,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { loadConfig } from './config.js';
-import { classifyComplexity, getLastUserMessage } from './classifier.js';
+import { classifyRequest, getLastUserMessage } from './classifier.js';
 import { probeVault } from './vault.js';
 import { probeSkillCoverage } from './skillCoverage.js';
 import { probeConductor } from './conductorProbe.js';
@@ -364,18 +364,18 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
   // one Syntaxis test hitting the live router.
   const isTestTraffic = (body.metadata as { testTraffic?: boolean } | undefined)?.testTraffic === true;
 
-  const complexity     = classifyComplexity(body.messages ?? []);
+  const { complexity, agenticToolUse } = classifyRequest(body);
   const userMsg        = getLastUserMessage(body.messages ?? []);
   const vaultSignal    = await probeVault(body.messages ?? [], config);
   const skillSignal    = await probeSkillCoverage(body.messages ?? [], config);
   const conductorSignal = await probeConductor(body.messages ?? [], config);
 
-  log('dispatch', { complexity, vault: vaultSignal.confidence, vaultScore: vaultSignal.score.toFixed(2), skill: skillSignal.hasSkill ? (skillSignal.skillName ?? 'yes') : 'no', conductor: conductorSignal.matched ? (conductorSignal.domainId ?? 'yes') : 'no' });
+  log('dispatch', { complexity, agenticToolUse, vault: vaultSignal.confidence, vaultScore: vaultSignal.score.toFixed(2), skill: skillSignal.hasSkill ? (skillSignal.skillName ?? 'yes') : 'no', conductor: conductorSignal.matched ? (conductorSignal.domainId ?? 'yes') : 'no' });
 
   const persona = extractPersona(body);
   const taskType = classifyTaskType(userMsg);
 
-  const { target, chain } = await buildChain(body, complexity, vaultSignal, config, skillSignal, persona, taskType, forcedTarget, conductorSignal);
+  const { target, chain } = await buildChain(body, complexity, vaultSignal, config, skillSignal, persona, taskType, forcedTarget, conductorSignal, agenticToolUse);
   const startMs = Date.now();
 
   const triggerCapture = (provider: string, rawResponseText: string) => {

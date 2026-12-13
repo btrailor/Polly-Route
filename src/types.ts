@@ -80,6 +80,8 @@ export interface RoutingMetadata {
    * is 89% of every recorded failure, and it was silently shaping the
    * reliability signal.
    */
+  /** Persona identifier used for reliability tracking and agentic routing. */
+  persona?: string;
   testTraffic?: boolean;
   /** Requested model class. */
   tier?: ModelTier;

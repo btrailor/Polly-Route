@@ -34,6 +34,11 @@ export interface LlamacppEndpoint {
   timeoutMs?: number; // optional per-endpoint dispatch timeout override
   charsPerToken?: number; // optional per-endpoint chars-per-token ratio
   headroomTokens?: number; // optional per-endpoint output headroom
+  /**
+   * When false, this endpoint is skipped for requests that require multi-step
+   * agentic tool use (e.g. exec, git, file operations). Defaults to true.
+   */
+  supportsToolUse?: boolean;
 }
 
 export interface LlamacppProbeResult {

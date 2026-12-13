@@ -31,6 +31,11 @@ export class LlamacppAdapter {
     return `llamacpp/${this.endpoint.model}`;
   }
 
+  /** True when this endpoint is believed capable of reliable agentic tool use. */
+  supportsToolUse(): boolean {
+    return this.endpoint.supportsToolUse !== false;
+  }
+
   /**
    * Safe character budget for this endpoint.
    *

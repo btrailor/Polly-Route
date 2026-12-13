@@ -51,6 +51,7 @@ export function decideTarget(
   contextFits: boolean,
   skill: SkillSignal = { hasSkill: false },
   explicitCloud = false,
+  agenticToolUse = false,
 ): RoutingTarget {
   // Skill coverage can fill a vault gap: if we have a matching skill we treat
   // ABSENT knowledge as ADJACENT, because the skill procedure provides enough
@@ -71,6 +72,12 @@ export function decideTarget(
   // This mirrors the precedence already used for model-over-tier.
   if (explicitCloud) return 'CLOUD';
 
+  // Agentic tool-use requests that do not fit a capable local model are
+  // escalated to CLOUD by the contextFits signal (pickLocalModel already
+  // excluded weak tool-calling models). This avoids dispatching multi-step
+  // tool work to models like Muse Glimmer that cannot reliably call tools.
+  void agenticToolUse;
+
   switch (effectiveVault) {
     case 'DIRECT':
       return contextFits ? 'LOCAL' : 'CLOUD';
@@ -89,17 +96,26 @@ function pickLocalModel(
   ollama: OllamaAdapter,
   llamacppAdapters: LlamacppAdapter[],
   complexity: Complexity,
-  dispatchBody: RequestBody
-): ReturnType<OllamaAdapter['pickModel']> | { llamacpp: true } {
+  dispatchBody: RequestBody,
+  agenticToolUse = false,
+): ReturnType<OllamaAdapter['pickModel']> | { llamacpp: true } | null {
   const chars = estimateChars(dispatchBody.messages);
   // Use the same real budget helper that the size guard uses. Do NOT apply
   // an extra multiplier here; pickModel already reserves output headroom via
   // maxCharsForContext. Adding 1.2x here created Defect 2: pickModel selected a
   // model that the guard then rejected, stranding requests on cloud.
-  const ollamaFit =
+  const ollamaFitRaw =
     complexity === 'LIGHT'  ? ollama.pickModel(chars) :
     complexity === 'MEDIUM' ? ollama.pickModel(chars, 'medium') :
                               ollama.pickModel(chars, 'heavy');
+
+  // For agentic tool-use work, drop local models that are known to be weak
+  // at reliable multi-step tool calling (e.g. Muse Glimmer). This keeps the
+  // LOCAL-vs-CLOUD decision honest: a request that only fits a weak model is
+  // treated as not fitting locally.
+  const ollamaFit = (agenticToolUse && ollamaFitRaw?.supportsToolUse === false)
+    ? null
+    : ollamaFitRaw;
 
   // The LOCAL-vs-CLOUD decision must consider EVERY local endpoint, not just
   // Ollama. Measured 2026-11-14 over 6,190 logged routing decisions:
@@ -110,7 +126,10 @@ function pickLocalModel(
   // entered this decision, because llamacpp endpoints were only consulted
   // later when the chain was BUILT (llamacpp-skip-size), long after the
   // target had already been chosen.
-  const llamacppFit = llamacppAdapters.some(a => {
+  const capableLlamacpp = agenticToolUse
+    ? llamacppAdapters.filter(a => a.supportsToolUse())
+    : llamacppAdapters;
+  const llamacppFit = capableLlamacpp.some(a => {
     const max = a.maxChars();
     return max === 0 || chars <= max;
   });
@@ -163,11 +182,16 @@ function buildLocalOnlyChain(
   ollama: OllamaAdapter,
   llamacppAdapters: LlamacppAdapter[],
   localBody: RequestBody,
+  agenticToolUse = false,
 ): ChainEntry[] {
   const out: ChainEntry[] = [];
   const localChars = estimateChars(localBody.messages);
 
   for (const adapter of llamacppAdapters) {
+    if (agenticToolUse && !adapter.supportsToolUse()) {
+      log('llamacpp-skip-tool-use', { provider: adapter.name, reason: 'agentic request, weak tool caller' });
+      continue;
+    }
     const maxChars = adapter.maxChars();
     if (maxChars > 0 && localChars > maxChars) continue;
     const translatedLlc = translateForLocal(localBody, adapter.modelId);
@@ -179,7 +203,7 @@ function buildLocalOnlyChain(
   }
 
   const model = ollama.pickModel(localChars);
-  if (model) {
+  if (model && !(agenticToolUse && model.supportsToolUse === false)) {
     const localChars2 = localChars;
     if (ollama.fits(model, localChars2)) {
       const translatedOllama = translateForLocal(localBody, model.id, model.contextTokens);
@@ -259,6 +283,7 @@ export async function buildChain(
   taskType?: string,
   forcedTarget?: RoutingTarget,
   conductor: ConductorSignal = { matched: false },
+  agenticToolUse = false,
 ): Promise<RoutingPlan> {
   const ollama = new OllamaAdapter(config.ollama.models, config.ollama.baseUrl, config.ollama);
   const ollamaOk = await ollama.isAvailable();
@@ -316,17 +341,17 @@ export async function buildChain(
     // decide whether the retrieved context is used.
     const useEnriched = contextChunks.length > 0 && complexity !== 'LIGHT';
     const dispatchBody = useEnriched ? enriched : body;
-    const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, dispatchBody) !== null;
-    target = decideTarget(complexity, vault, fits, skill, explicitCloud);
+    const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, dispatchBody, agenticToolUse) !== null;
+    target = decideTarget(complexity, vault, fits, skill, explicitCloud, agenticToolUse);
     localBody = dispatchBody;
   } else if (vault.confidence === 'ADJACENT') {
     if (complexity === 'LIGHT') {
-      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body) !== null;
-      target = decideTarget(complexity, vault, fits, skill, explicitCloud);
+      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body, agenticToolUse) !== null;
+      target = decideTarget(complexity, vault, fits, skill, explicitCloud, agenticToolUse);
       localBody = body;
     } else if (complexity === 'MEDIUM') {
-      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched) !== null;
-      target = decideTarget(complexity, vault, fits, skill, explicitCloud);
+      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched, agenticToolUse) !== null;
+      target = decideTarget(complexity, vault, fits, skill, explicitCloud, agenticToolUse);
       localBody = enriched;
     } else {
       target = 'CLOUD';
@@ -337,12 +362,12 @@ export async function buildChain(
       // Skill coverage fills the vault gap: route like ADJACENT using the
       // skill procedure as injected context.
       if (complexity === 'LIGHT') {
-        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body) !== null;
-        target = decideTarget(complexity, vault, fits, skill, explicitCloud);
+        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body, agenticToolUse) !== null;
+        target = decideTarget(complexity, vault, fits, skill, explicitCloud, agenticToolUse);
         localBody = body;
       } else if (complexity === 'MEDIUM') {
-        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched) !== null;
-        target = decideTarget(complexity, vault, fits, skill, explicitCloud);
+        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched, agenticToolUse) !== null;
+        target = decideTarget(complexity, vault, fits, skill, explicitCloud, agenticToolUse);
         localBody = enriched;
       } else {
         target = 'CLOUD';
@@ -350,8 +375,8 @@ export async function buildChain(
       }
     } else {
       if (complexity === 'LIGHT') {
-        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body) !== null;
-        target = decideTarget(complexity, vault, fits, skill, explicitCloud);
+        const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, body, agenticToolUse) !== null;
+        target = decideTarget(complexity, vault, fits, skill, explicitCloud, agenticToolUse);
         localBody = body;
       } else {
         target = 'CLOUD';
@@ -370,7 +395,7 @@ export async function buildChain(
     // Treat conductor context like ADJACENT vault knowledge for routing:
     // a local model with the manifest injected can handle MEDIUM tasks.
     if (target === 'CLOUD') {
-      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched) !== null;
+      const fits = (ollamaOk || llamacppAdapters.length > 0) && pickLocalModel(ollama, llamacppAdapters, complexity, enriched, agenticToolUse) !== null;
       if (fits) {
         target = complexity === 'LIGHT' ? 'LOCAL' : 'LOCAL+CTX';
         localBody = enriched;
@@ -409,6 +434,7 @@ export async function buildChain(
 
   log('routing', {
     complexity,
+    agenticToolUse,
     vault: vault.confidence,
     vaultScore: vault.score.toFixed(2),
     skill: skill.hasSkill ? (skill.skillName ?? 'yes') : 'no',
@@ -453,6 +479,10 @@ export async function buildChain(
   };
   const pushOllama = (model: ReturnType<OllamaAdapter['pickModel']>, dispatchBody: RequestBody) => {
     if (!model) return;
+    if (agenticToolUse && model.supportsToolUse === false) {
+      log('ollama-skip-tool-use', { provider: `ollama/${model.id}`, reason: 'agentic request, weak tool caller' });
+      return;
+    }
     const localChars = estimateChars(dispatchBody.messages);
     if (!ollama.fits(model, localChars)) {
       log('ollama-skip-size', { provider: `ollama/${model.id}`, requestChars: localChars, maxChars: ollama.maxCharsFor(model.id) });
@@ -511,17 +541,25 @@ export async function buildChain(
     if (exactLlamacpp) {
       const adapter = llamacppAdapters.find(a => a.modelId === exactLlamacpp!.model);
       if (adapter) {
-        const translatedLlc = translateForLocal(localBody, adapter.modelId);
-      chain.push({
-        name: adapter.name,
-        fn: () => adapter.dispatch(translatedLlc),
-        requestBody: translatedLlc,
-      });
+        if (agenticToolUse && !adapter.supportsToolUse()) {
+          log('llamacpp-skip-tool-use', { provider: adapter.name, reason: 'agentic request, weak tool caller (exact model pin)' });
+        } else {
+          const translatedLlc = translateForLocal(localBody, adapter.modelId);
+          chain.push({
+            name: adapter.name,
+            fn: () => adapter.dispatch(translatedLlc),
+            requestBody: translatedLlc,
+          });
+        }
       }
     } else {
       for (const adapter of llamacppAdapters) {
         // When an exact model is pinned, other llamacpp endpoints are skipped.
         if (requestedModel !== undefined) continue;
+        if (agenticToolUse && !adapter.supportsToolUse()) {
+          log('llamacpp-skip-tool-use', { provider: adapter.name, reason: 'agentic request, weak tool caller' });
+          continue;
+        }
         const endpoint = config.llamacpp?.endpoints?.find(ep => ep.model === adapter.modelId);
         const maxChars = adapter.maxChars();
         if (maxChars > 0 && localChars > maxChars) {
@@ -545,7 +583,7 @@ export async function buildChain(
       const tierWeight = requestedTier !== undefined ? tierToWeight(requestedTier) : null;
       const localModel = tierWeight
         ? ollama.pickModel(localChars, tierWeight)
-        : pickLocalModel(ollama, llamacppAdapters, complexity, localBody);
+        : pickLocalModel(ollama, llamacppAdapters, complexity, localBody, agenticToolUse);
 
       // A tier pin forces the LOCAL target, which OVERRIDES a correct CLOUD
       // decision -- and decideTarget() only picks LOCAL when the request FITS
@@ -556,7 +594,10 @@ export async function buildChain(
       // The fix is the same as the untiered path: a llama.cpp endpoint with a
       // large enough guaranteed n_ctx IS a valid local target. Measured
       // 2026-11-14: Muse Glimmer's budget never entered this decision at all.
-      const llamacppTierFit = llamacppAdapters.some(a => {
+      const capableLlamacppForTier = agenticToolUse
+        ? llamacppAdapters.filter(a => a.supportsToolUse())
+        : llamacppAdapters;
+      const llamacppTierFit = capableLlamacppForTier.some(a => {
         const maxChars = a.maxChars();
         return maxChars === 0 || localChars <= maxChars;
       });
@@ -652,7 +693,7 @@ export async function buildChain(
         chainId: routingMeta.chainId,
         chainStep: routingMeta.chainStep,
       });
-      const forced = buildLocalOnlyChain(ollama, llamacppAdapters, localBody);
+      const forced = buildLocalOnlyChain(ollama, llamacppAdapters, localBody, agenticToolUse);
       chain.push(...forced);
       return { target: 'LOCAL', chain, confidenceEnabled: !!(config as any).confidence?.enabled };
     }
