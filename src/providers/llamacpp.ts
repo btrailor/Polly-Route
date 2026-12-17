@@ -15,6 +15,21 @@ import { DEFAULT_CHARS_PER_TOKEN, CONTEXT_HEADROOM_TOKENS, maxCharsForContext } 
  * using the same contract-translation and tool-rewriting pipeline that
  * handles Ollama responses.
  */
+/**
+ * Apply an endpoint's minimum completion budget to a request body.
+ *
+ * Exported so the rule can be tested directly. The adapter calls this in
+ * dispatch() before sending.
+ */
+export function applyMinMaxTokens(
+  body: RequestBody,
+  minMaxTokens?: number,
+): RequestBody {
+  if (!minMaxTokens) return body;
+  if ((body.max_tokens ?? 0) >= minMaxTokens) return body;
+  return { ...body, max_tokens: minMaxTokens };
+}
+
 export class LlamacppAdapter {
   constructor(private endpoint: LlamacppEndpoint, private defaults?: { charsPerToken?: number; headroomTokens?: number }) {}
 
@@ -57,7 +72,17 @@ export class LlamacppAdapter {
   async dispatch(body: RequestBody): Promise<http.IncomingMessage> {
     // Always request non-streaming so server.ts can buffer,
     // rewrite text-format tool calls, and re-emit as SSE if needed.
-    const nonStreamBody = { ...body, stream: false };
+    //
+    // Enforce the endpoint's minimum completion budget.
+    //
+    // A reasoning model that runs out of output budget mid-thought
+    // returns an EMPTY content with finish_reason "length" -- which is
+    // indistinguishable from a broken model to the caller. Measured on
+    // muse-glimmer-30b: max_tokens=200 produced 0/3 clean answers while
+    // 500+ produced 3/3. The fix is to not ask for less than the model
+    // needs to finish its reasoning.
+    const nonStreamBody = applyMinMaxTokens({ ...body, stream: false }, this.endpoint.minMaxTokens);
+
     return dispatchOpenAI(
       `${this.endpoint.baseUrl}/v1`,
       'llamacpp', // no API key needed for local llama-server

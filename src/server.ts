@@ -27,6 +27,7 @@ import { findModeCommandInMessages } from './modes/parser.js';
 import { ModesConfig } from './modes/schema.js';
 import { assertSurfaceCoverage } from './surfaceCoverage.js';
 import { validateToolCalls, stripUnknownToolCalls } from './toolCallValidation.js';
+import { applyMinMaxTokens } from './providers/llamacpp.js';
 
 const config = loadConfig();
 const modesConfig: ModesConfig = loadModesConfig();
@@ -129,8 +130,22 @@ function sendJson(res: http.ServerResponse, status: number, data: unknown) {
  * character case -- and still rejects non-JSON, truncated JSON, arrays
  * and bare scalars.
  */
-function lenientJsonParse(s: string): any {
-  let out = '';
+/**
+ * The completion budget a llama.cpp endpoint will ACTUALLY use for a request.
+ *
+ * The adapter applies the endpoint's `minMaxTokens` floor before sending,
+ * because a reasoning model that runs out of budget mid-thought returns an
+ * EMPTY answer. This mirrors that rule so the diagnostic log can report the
+ * effective value alongside the caller's requested one.
+ */
+function effectiveLlamacppMaxTokens(entry: any, requested?: number): number | null {
+  const model = entry?.name?.replace(/^llamacpp\//, '');
+  const endpoint = (config as any)?.llamacpp?.endpoints?.find((e: any) => e.model === model);
+  if (!endpoint?.minMaxTokens) return requested ?? null;
+  return applyMinMaxTokens({ max_tokens: requested } as any, endpoint.minMaxTokens).max_tokens ?? null;
+}
+
+function lenientJsonParse(s: string): any {  let out = '';
   let inString = false;
   let escaped = false;
 
@@ -429,8 +444,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
       const upstream = await entry.fn(dispatched);
 
       // Step 1 diagnostic: log exact body sent to local model
-      if (isLocal) {
-        const systemContent =
+      if (isLocal) {        const systemContent =
           dispatched.messages?.find((m: any) => m.role === 'system')?.content as string ?? '';
         log('local-dispatch-body', {
           provider: entry.name,
@@ -459,7 +473,20 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
           // Without this field there was no way to see what the model was
           // actually asked for, which is why the truncation looked like a
           // model defect rather than a budget one.
+          //
+          // This is the value the CALLER asked for. The llama.cpp adapter
+          // may raise it to the endpoint's `minMaxTokens` floor (a
+          // reasoning model needs room to finish its reasoning before it
+          // writes the answer), so the dispatched value can be higher than
+          // this. The floor lives in the adapter because that is where the
+          // body is actually sent.
           maxTokens: dispatched.max_tokens ?? null,
+          // The budget the model ACTUALLY receives, after any endpoint
+          // floor was applied. Reported separately because a mismatch
+          // between the two is exactly the signal that a floor kicked in.
+          effectiveMaxTokens: entry.name?.startsWith('llamacpp/')
+            ? effectiveLlamacppMaxTokens(entry, dispatched.max_tokens)
+            : (dispatched.max_tokens ?? null),
         });
       }
 

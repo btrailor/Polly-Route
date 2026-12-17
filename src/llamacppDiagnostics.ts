@@ -40,6 +40,33 @@ export interface LlamacppEndpoint {
    * agentic tool use (e.g. exec, git, file operations). Defaults to true.
    */
   supportsToolUse?: boolean;
+  /**
+   * Minimum `max_tokens` this endpoint needs to produce a usable answer.
+   *
+   * REASONING MODELS NEED ROOM. A reasoning model spends its output budget
+   * on `reasoning_content` before it writes the actual answer. If the
+   * budget is too small, the model is cut off mid-thought: `content` comes
+   * back empty, `finish_reason` is "length", and the response looks like a
+   * completely empty answer.
+   *
+   * MEASURED 2026-12-17 on the live muse-glimmer-30b endpoint at :4211,
+   * 3 trials per value:
+   *
+   *   max_tokens=200   ->  0/3 clean answers
+   *   max_tokens=500   ->  3/3 clean
+   *   max_tokens=1000  ->  3/3 clean
+   *   max_tokens=2000  ->  3/3 clean
+   *   max_tokens=4000  ->  3/3 clean
+   *
+   * The router itself dispatches 8192, so its own traffic was never
+   * affected -- but a direct caller with a small `max_tokens` gets an
+   * empty response and no explanation. This raises the floor so that
+   * cannot happen.
+   *
+   * Defaults to undefined (no floor) for endpoints that are not known to
+   * be reasoning models.
+   */
+  minMaxTokens?: number;
 }
 
 export interface LlamacppProbeResult {
