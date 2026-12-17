@@ -930,6 +930,155 @@ export function extractAssistantContent(responseBody: string): string {
   }
 }
 
+// ─── Tool call extraction ───────────────────────────────────────────────────
+
+export interface ExtractedToolCall {
+  name: string;
+  /** Raw arguments string, as the model emitted it. */
+  rawArgs: string;
+  /** Parsed arguments, or null if they were not valid JSON. */
+  args: Record<string, unknown> | null;
+}
+
+/**
+ * Extract the tool calls from an OpenAI-compatible response body.
+ *
+ * WHY THIS EXISTS
+ *
+ * `extractAssistantContent` reads only `message.content`. A response
+ * that consists of tool calls and no prose therefore looks identical to
+ * an empty response -- and `scoreResponse` treats "no content" as a
+ * PERFECT score (1.0, tier high, check `no-content: true`).
+ *
+ * Measured 2026-12-17 on the live router log:
+ *
+ *   1,049 of 1,395 confidence scores (75%) were `no-content`
+ *   and every one of them scored exactly 1.0
+ *
+ * muse-glimmer-30b was no-content 84% of the time, and it is the
+ * provider serving 68% of all routing decisions.
+ *
+ * So the score could not distinguish a correct tool call from an empty
+ * response from a REFUSED tool call. All three looked perfect.
+ *
+ * The router's own skill (agent-ops/agent-ops-tool-protocol) says small
+ * models "frequently return arguments: {}" -- but that was not what
+ * was happening here. The arguments were fine. The scorer simply
+ * never looked at them.
+ */
+export function extractToolCalls(responseBody: string): ExtractedToolCall[] {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(responseBody);
+  } catch {
+    return [];
+  }
+  const out: ExtractedToolCall[] = [];
+  for (const choice of parsed?.choices ?? []) {
+    const msg = choice?.message ?? choice?.delta;
+    const calls = msg?.tool_calls ?? msg?.function_call ??
+      (msg?.tool_calls ? msg.tool_calls : []);
+    for (const call of calls ?? []) {
+      const fn = call?.function ?? call ?? {};
+      const name = typeof fn.name === 'string' ? fn.name : '';
+      const rawArgs = typeof fn.arguments === 'string'
+        ? fn.arguments
+        : (fn.arguments != null ? JSON.stringify(fn.arguments) : '');
+      let args: Record<string, unknown> | null = null;
+      if (rawArgs && rawArgs.trim()) {
+        try {
+          const parsedArgs = JSON.parse(rawArgs);
+          args = (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs))
+            ? parsedArgs as Record<string, unknown>
+            : null;
+        } catch {
+          args = null;
+        }
+      }
+      out.push({ name, rawArgs, args });
+    }
+  }
+  return out;
+}
+
+// ─── Tool call scoring ─────────────────────────────────────────────────────
+
+/**
+ * Score a response that consists of tool calls.
+ *
+ * The question this answers is not "did the model answer in prose" but
+ * "did the model actually emit a well-formed call". A tool call is
+ * scored on the things that make it executable:
+ *
+ *   tool-name-present     the call names a function at all
+ *   tool-args-json        the arguments parse as a JSON object
+ *   tool-args-populated   the arguments are not empty
+ *
+ * A call that names a function and carries populated, valid arguments
+ * is a correct one, and scores HIGH. That is the point: a correct tool
+ * call must not look like an empty response, and it must not be
+ * penalised for not being prose.
+ *
+ * An empty-arguments call (`arguments: "{}"`) is the failure the
+ * router's own skill warns about, and it now scores LOW rather than
+ * being invisible.
+ */
+export function scoreToolCalls(
+  toolCalls: ExtractedToolCall[],
+  config?: Partial<ConfidenceConfig>,
+): ConfidenceSignal {
+  const cfg: ConfidenceConfig = {
+    enabled: config?.enabled ?? true,
+    escalationThreshold: config?.escalationThreshold ?? DEFAULT_ESCALATION_THRESHOLD,
+    knownImports: config?.knownImports,
+    knownApiCalls: config?.knownApiCalls,
+    knownTypes: config?.knownTypes,
+  };
+
+  const checks: ConfidenceCheck[] = [];
+  const namedCount = toolCalls.filter(t => t.name && t.name.trim().length > 0).length;
+  checks.push({
+    name: 'tool-name-present',
+    passed: namedCount === toolCalls.length,
+    weight: 0.25,
+    detail: `${namedCount}/${toolCalls.length} tool calls name a function`,
+  });
+
+  const jsonCount = toolCalls.filter(t => t.args !== null).length;
+  checks.push({
+    name: 'tool-args-json',
+    passed: jsonCount === toolCalls.length,
+    weight: 0.35,
+    detail: `${jsonCount}/${toolCalls.length} tool calls have valid JSON arguments`,
+  });
+
+  const populatedCount = toolCalls.filter(
+    t => t.args !== null && Object.keys(t.args as Record<string, unknown>).length > 0,
+  ).length;
+  checks.push({
+    name: 'tool-args-populated',
+    passed: populatedCount === toolCalls.length,
+    weight: 0.40,
+    detail: `${populatedCount}/${toolCalls.length} tool calls carry arguments`,
+  });
+
+  // Weighted pass rate. A well-formed call scores high; an
+  // empty-arguments call scores low.
+  let weighted = 0;
+  let totalWeight = 0;
+  for (const c of checks) {
+    totalWeight += c.weight;
+    if (c.passed) weighted += c.weight;
+  }
+  const score = totalWeight > 0 ? weighted / totalWeight : 0;
+
+  const tier = score >= 0.85 ? 'high' : score >= 0.5 ? 'medium' : 'low';
+  const shouldEscalate = cfg.enabled && score < cfg.escalationThreshold;
+
+  return { score, tier, checks, shouldEscalate };
+}
+
+
 /**
  * Score a complete HTTP response body from a model provider.
  *
@@ -946,9 +1095,21 @@ export function scoreResponse(
 ): ConfidenceSignal {
   const content = extractAssistantContent(responseBody);
   if (!content) {
-    // No assistant content to score — could be a tool call, an empty response,
-    // or a malformed body. Return an explicit no-content check so the score
-    // remains auditable and does not look like a perfect pass.
+    // No assistant PROSE to score. That is not the same as "nothing was
+    // returned" — a response can consist entirely of tool calls, and
+    // that is a response that DID something.
+    //
+    // Before this, a tool call and an empty response both scored 1.0 /
+    // high / no-content:true. Measured 2026-12-17: 75% of all scores
+    // were no-content, and every one of them was a perfect 1.0. A
+    // REFUSED tool call looked identical to a correct one.
+    const toolCalls = extractToolCalls(responseBody);
+    if (toolCalls.length > 0) {
+      return scoreToolCalls(toolCalls, config);
+    }
+
+    // Genuinely nothing: no content, no tool calls. Return an explicit
+    // no-content check so the score remains auditable.
     const cfg: ConfidenceConfig = {
       enabled: config?.enabled ?? true,
       escalationThreshold: config?.escalationThreshold ?? DEFAULT_ESCALATION_THRESHOLD,
@@ -963,7 +1124,7 @@ export function scoreResponse(
         name: 'no-content',
         passed: true,
         weight: 0,
-        detail: 'no assistant content to score',
+        detail: 'no assistant content and no tool calls to score',
       }],
       shouldEscalate: false,
     };

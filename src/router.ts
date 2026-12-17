@@ -352,9 +352,9 @@ export async function buildChain(
   ];
 
   // Merge vault context into the request's existing system message rather
-  // than appending a second one. Some local backends (colibri, port 8000)
-  // accept exactly ONE system message and require it first — appending a
-  // second made every vault-carrying request fail with
+  // than appending a second one. Some local backends accept exactly ONE
+  // system message and require it first — appending a second made every
+  // vault-carrying request fail with
   // 400 "System message must be at the beginning." See injectVaultContextMerged.
   const enriched = contextChunks.length
     ? injectVaultContextMerged(body, contextChunks)

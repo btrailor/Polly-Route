@@ -19,9 +19,10 @@ export interface LlamacppEndpoint {
    *
    * Two uses:
    *  1. Endpoints that are OpenAI-compatible but NOT llama.cpp (e.g. the
-   *     Colibri server on :8000) do not expose llama.cpp's GET /props, so
-   *     the probe cannot discover their n_ctx. Declaring it here lets them
-   *     be used as local endpoints at all.
+   *     colibri server that ran on :8000, decommissioned 2026-12-14) do
+   *     not expose llama.cpp's GET /props, so the probe cannot discover
+   *     their n_ctx. Declaring it here lets them be used as local
+   *     endpoints at all.
    *  2. The adapter budgets against this value rather than `minCtx`, so a
    *     request is never promised more context than the server actually has.
    *

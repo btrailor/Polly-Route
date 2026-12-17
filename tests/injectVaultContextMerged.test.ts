@@ -1,17 +1,20 @@
 /**
  * injectVaultContextMerged.test.ts
  *
- * The colibri engine (port 8000) accepts exactly ONE system message and
- * requires it to be the first message:
+ * Some local servers accept exactly ONE system message and require it to
+ * be the first message:
  *
  *   one system message, first  -> 200 OK
  *   two system messages        -> 400 "System message must be at the beginning."
  *   system message not first   -> 400 "System message must be at the beginning."
  *
  * The router used to APPEND a second system message carrying vault context,
- * so every request that carried vault context was rejected by colibri with a
- * 400. `injectVaultContextMerged` merges the vault block into the existing
+ * so every request that carried vault context was rejected with a 400.
+ * `injectVaultContextMerged` merges the vault block into the existing
  * first system message instead, which satisfies every backend.
+ *
+ * The engine that surfaced this was the colibri llama.cpp server on port
+ * 8000, decommissioned 2026-12-14. The rule it taught is not colibri's.
  */
 
 import { describe, test, expect } from '@jest/globals';
@@ -149,7 +152,7 @@ describe('injectVaultContextMerged', () => {
   });
 
   test('a request carrying vault context satisfies the one-system-message rule', () => {
-    // The exact shape colibri accepts.
+    // The exact shape a single-system-message server accepts.
     const body = bodyWith([
       { role: 'system', content: SYSTEM },
       { role: 'user', content: 'hello' },

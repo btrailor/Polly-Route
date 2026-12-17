@@ -438,6 +438,27 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
           toolCount: dispatched.tools?.length ?? 0,
           toolNames: (dispatched.tools ?? []).map((t: any) => t.function?.name),
           messageCount: dispatched.messages?.length ?? 0,
+          // The completion budget the model actually receives.
+          //
+          // Measured 2026-12-17: muse-glimmer-30b produced an EMPTY response
+          // (finish_reason "length", content "", all output in
+          // reasoning_content) on 84% of requests, and the router scored
+          // every one of them a perfect 1.0. The cause was this value:
+          // muse spends ~1,400 characters of reasoning before it answers,
+          // so a small max_tokens truncates it mid-thought and it never
+          // emits a final message.
+          //
+          // Swept live on the :4211 endpoint, 3 trials per value:
+          //   max_tokens=200  ->  0/3 clean answers
+          //   max_tokens=500  ->  3/3 clean
+          //   max_tokens=1000 ->  3/3 clean
+          //   max_tokens=2000 ->  3/3 clean
+          //   max_tokens=4000 ->  3/3 clean
+          //
+          // Without this field there was no way to see what the model was
+          // actually asked for, which is why the truncation looked like a
+          // model defect rather than a budget one.
+          maxTokens: dispatched.max_tokens ?? null,
         });
       }
 

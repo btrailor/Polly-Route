@@ -33,7 +33,7 @@ const TEST_CONFIG: Config = {
       },
       {
         baseUrl: 'http://127.0.0.1:8001',
-        model: 'qwen3.6-colibri',
+        model: 'tool-capable-local',
         minCtx: 65536,
         nCtx: 65536,
         supportsToolUse: true,
@@ -123,7 +123,7 @@ describe('buildChain agentic tool-use routing', () => {
     };
     const { target, chain } = await buildChain(smallAgentic, 'HEAVY', makeVault('DIRECT'), TEST_CONFIG, { hasSkill: false }, 'code-architect', 'coding', undefined, { matched: false }, true);
     expect(target).toBe('LOCAL');
-    expect(names(chain)).toContain('llamacpp/qwen3.6-colibri');
+    expect(names(chain)).toContain('llamacpp/tool-capable-local');
     expect(names(chain)).not.toContain('llamacpp/muse-glimmer-30b');
   });
 });
