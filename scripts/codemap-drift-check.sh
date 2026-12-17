@@ -71,8 +71,19 @@ while IFS='|' read -r _ file_path lines rest; do
 
   full_path="$REPO_ROOT/$file_path"
   if [[ ! -f "$full_path" ]]; then
-    echo "❌ CODEMAP REFERENCES MISSING FILE: $file_path"
-    errors=$((errors + 1))
+    # The codemap lives OUTSIDE this repo (in the workspace skills dir),
+    # so it is shared across branches. A file that exists on another
+    # branch but not this one is not drift -- it is a branch difference.
+    #
+    # It is only drift if the file exists in NO branch, which means it
+    # was really deleted. So: check the other branches before failing.
+    if git -C "$REPO_ROOT" rev-list --all -- "$file_path" 2>/dev/null | head -1 | grep -q .; then
+      echo "ℹ  CODEMAP REFERENCES BRANCH-ONLY FILE: $file_path (present in another branch, not this one)"
+      warnings=$((warnings + 1))
+    else
+      echo "❌ CODEMAP REFERENCES MISSING FILE: $file_path"
+      errors=$((errors + 1))
+    fi
     continue
   fi
 

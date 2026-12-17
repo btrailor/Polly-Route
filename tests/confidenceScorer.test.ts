@@ -291,14 +291,31 @@ console.log(content);
     expect(signal.tier).not.toBe('high');
   });
 
-  test('returns high confidence for empty content (tool calls)', () => {
+  test('scores a tool call with EMPTY arguments below perfect', () => {
+    // This test used to assert score 1.0 / no escalation, on the
+    // reasoning that "empty content (tool calls)" should be high
+    // confidence. That assertion encoded the defect: the scorer never
+    // looked at tool_calls at all, so a tool call and an empty response
+    // both scored a perfect 1.0.
+    //
+    // Measured 2026-12-17 on the live router log: 75% of all confidence
+    // scores were this "no-content" case and every one of them was a
+    // perfect 1.0. muse-glimmer-30b was no-content 84% of the time,
+    // and it serves 68% of all routing decisions.
+    //
+    // A call with `arguments: "{}"` names the function correctly but
+    // does not populate the parameters -- the exact failure the
+    // agent-ops tool-protocol pack warns about. It should NOT score
+    // perfect.
     const rawBody = JSON.stringify({
       choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: '1', type: 'function', function: { name: 'exec', arguments: '{}' } }] } }],
       usage: { prompt_tokens: 10, completion_tokens: 5 },
     });
     const signal = scoreResponse(rawBody);
-    expect(signal.score).toBe(1.0);
-    expect(signal.shouldEscalate).toBe(false);
+    expect(signal.score).toBeLessThan(1.0);
+    expect(signal.checks.some(c => c.name === 'no-content')).toBe(false);
+    const populated = signal.checks.find(c => c.name === 'tool-args-populated');
+    expect(populated?.passed).toBe(false);
   });
 
   test('returns high confidence for invalid JSON', () => {
