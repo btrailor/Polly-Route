@@ -12,12 +12,12 @@
  * That failure data now exists: the S5 end-to-end demonstration ran a local
  * `qwen2.5-coder:32b` through the task of adding a BEES operator, nine
  * times (3 arms x 3 seeds), and the answers are in
- * `projects/syntaxis/validation-results/aleph-s5-demo/`.
+ * `main/syntaxis/validation-results/aleph-s5-demo/`.
  *
  * The taxonomy of what the model actually got wrong is in
- * `projects/syntaxis/scripts/aleph-s5-taxonomy.js`, and every candidate shape
+ * `main/syntaxis/scripts/aleph-s5-taxonomy.js`, and every candidate shape
  * was cross-checked against the PATCHED TREE by
- * `projects/syntaxis/scripts/aleph-s5-taxonomy-validate.js`.
+ * `main/syntaxis/scripts/aleph-s5-taxonomy-validate.js`.
  *
  * ── THE RULE THIS FILE FOLLOWS ─────────────────────────────────────────────
  *

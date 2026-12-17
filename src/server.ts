@@ -12,7 +12,8 @@ import { estimateCost } from './cost.js';
 import { record, recent, stats } from './log.js';
 import { recordRequest, budgetStatus } from './budget.js';
 import { metricsSnapshot, metricsTimeSeries, recordRoutingDecision } from './metrics.js';
-import { recordReliability, gcReliability, recordLocalSuccess } from './reliability.js';
+import { recordReliability, gcReliability, recordLocalOutcome } from './reliability.js';
+import { classifyLocalOutcome } from './localOutcome.js';
 import { classifyForReliability, getReliabilityDiagnostics, reliabilityGuardActive } from './reliabilityGuard.js';
 import { RequestBody, RoutingTarget, ConfidenceSignal, ConductorSignal } from './types.js';
 import { scoreResponse } from './confidenceScorer.js';
@@ -585,7 +586,31 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
             });
           }
           if (entry.name.startsWith('ollama/') || entry.name.startsWith('llamacpp/')) {
-            if (!isTestTraffic) recordLocalSuccess({ ts: new Date().toISOString(), persona, task_type: taskType, provider: entry.name }, config);
+            // Tool-call validation for the SSE wrapping path.
+            let sseRaw = raw;
+            let sseStrippedAll = false;
+            {
+              const dispatchedTools = entry.requestBody?.tools;
+              const validation = validateToolCalls(sseRaw, dispatchedTools);
+              if (validation.unknownToolNames.length > 0) {
+                log('tool-call-unknown', {
+                  provider: entry.name,
+                  unknownTools: validation.unknownToolNames,
+                  dispatchedTools: (dispatchedTools ?? []).map((t: any) => t.function?.name).filter(Boolean),
+                  totalToolCalls: validation.totalToolCalls,
+                });
+                const stripped = stripUnknownToolCalls(sseRaw, dispatchedTools);
+                sseRaw = stripped.body;
+                sseStrippedAll = stripped.removed.length > 0 && validateToolCalls(sseRaw, dispatchedTools).totalToolCalls === 0;
+              }
+            }
+
+            // Classify the local attempt outcome and record exactly one entry.
+            const outcome = classifyLocalOutcome(raw, sseStrippedAll);
+            if (!isTestTraffic) {
+              recordLocalOutcome(outcome, { ts: new Date().toISOString(), persona, task_type: taskType, provider: entry.name }, config);
+            }
+            log('local-outcome', { provider: entry.name, persona, taskType, outcome });
           }
           triggerCapture(entry.name, raw);
         });
@@ -692,16 +717,12 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
                 score: signal.score,
                 detail: signal.checks.filter(c => !c.passed).map(c => c.name).join(','),
               });
-              // Record as a soft failure for reliability tracking (not counted against persona)
+              // Record as an unusable response so the reliability guard can
+              // see that the provider's output was not usable. This counts
+              // against the provider's success rate (unlike the old
+              // `ambiguous` class which was diagnostics-only).
               if (persona && taskType) {
-                if (!isTestTraffic) recordReliability({
-                  ts: new Date().toISOString(),
-                  persona,
-                  task_type: taskType,
-                  provider: entry.name,
-                  success: false,
-                  failure_class: 'ambiguous',
-                }, config);
+                if (!isTestTraffic) recordLocalOutcome('unusable_response', { ts: new Date().toISOString(), persona, task_type: taskType, provider: entry.name }, config);
               }
               // Advance to the next provider in the chain. This is now a
               // `continue` (not a `return` from a callback): the whole body is
@@ -733,14 +754,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
                 reason: 'no executable tool calls remain after stripping',
               });
               if (persona && taskType && !isTestTraffic) {
-                recordReliability({
-                  ts: new Date().toISOString(),
-                  persona,
-                  task_type: taskType,
-                  provider: entry.name,
-                  success: false,
-                  failure_class: 'ambiguous',
-                }, config);
+                recordLocalOutcome('unusable_response', { ts: new Date().toISOString(), persona, task_type: taskType, provider: entry.name }, config);
               }
               continue;
             }
@@ -757,7 +771,22 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
               ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
             });
           }
-          recordLocalSuccess({ ts: new Date().toISOString(), persona, task_type: taskType, provider: entry.name }, config);
+          // ── Classify and record the local outcome ──
+          // This is the single recording point for a successful local
+          // attempt in the buffered path. classifyLocalOutcome checks for
+          // empty/no-content bodies (Case B) and returns 'unusable_response'
+          // so the provider is not credited with a success it did not earn.
+          //
+          // Exactly one reliability entry is written per local attempt:
+          //   - If confidence escalated: already recorded above, then `continue`.
+          //   - If all tool calls stripped: already recorded above, then `continue`.
+          //   - Otherwise: recorded here (success or unusable_response).
+          if (isLocal && persona && taskType) {
+            if (!isTestTraffic) {
+              const outcome = classifyLocalOutcome(rawBody, false);
+              recordLocalOutcome(outcome, { ts: new Date().toISOString(), persona, task_type: taskType, provider: entry.name }, config);
+            }
+          }
           triggerCapture(entry.name, rawBody);
           return;
         }
