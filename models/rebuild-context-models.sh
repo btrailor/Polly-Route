@@ -45,19 +45,71 @@ installed() {
   ollama list 2>/dev/null | awk '{print $1}' | grep -qx "$1"
 }
 
+# The model store the RUNNING server reads is not always the default one.
+# `ollama list` and `ollama create` talk to the server over HTTP, so they
+# operate on whatever store the server has open. But `ollama show` and any
+# direct file access use OLLAMA_MODELS from THIS shell. When those differ,
+# a model can appear installed and still be invisible to the server (or the
+# reverse), which is what happened on 2026-12-15.
+#
+# So: create against the server's store by exporting OLLAMA_MODELS to match,
+# and verify with the server's own /api/tags rather than `ollama list`.
+server_models() {
+  curl -fsS --max-time 10 http://127.0.0.1:11434/api/tags 2>/dev/null \
+    | tr ',' '\n' | sed 's/.*"name":"//; s/".*//' | grep -v '^$'
+}
+
+server_installed() {
+  server_models | grep -qx "$1"
+}
+
+# Where the running server is actually reading from.
+server_store() {
+  local pid
+  pid=$(pgrep -f "ollama serve" | head -1)
+  [ -n "$pid" ] || return 1
+  ps eww -p "$pid" 2>/dev/null | tr ' ' '\n' \
+    | sed -n 's/^OLLAMA_MODELS=//p' | head -1
+}
+
+SERVER_STORE="$(server_store || true)"
+if [ -n "${SERVER_STORE:-}" ]; then
+  export OLLAMA_MODELS="$SERVER_STORE"
+  echo "Server model store: $SERVER_STORE"
+else
+  echo "Server model store: (default) ${OLLAMA_MODELS:-~/.ollama/models}"
+fi
+
+# The blobs directory of that store, for fetch-blob.sh.
+BLOBS_DIR="${OLLAMA_MODELS:-$HOME/.ollama/models}/blobs"
+
+# The registry repo the base models live in. The base tag is not always "30b":
+# qwen3-coder's is, but qwen3's is "8b".
+BASE_REPO="library"
+
 rc=0
 for entry in "${MODELS[@]}"; do
   IFS='|' read -r tag modelfile base <<<"$entry"
 
-  if [ "$FORCE" -eq 0 ] && installed "$tag"; then
+  if [ "$FORCE" -eq 0 ] && server_installed "$tag"; then
     echo "ok: $tag is already installed"
     continue
   fi
 
   echo "== rebuilding $tag"
-  if ! installed "$base"; then
+  if ! server_installed "$base"; then
     echo "   pulling $base (this downloads several GB)"
-    if ! ollama pull "$base"; then
+    # A plain `ollama pull` of a large blob is unreliable here: the egress
+    # proxy strips Range headers, so a dropped transfer cannot resume and the
+    # retry fails. fetch-blob.sh downloads the blob in ranged chunks with
+    # --noproxy instead. Use it when it is available.
+    #
+    # fetch-blob.sh takes <model> <dest-dir>, and the dest-dir must be the
+    # BLOBS directory of the store the server actually reads.
+    if [ -x "$HERE/fetch-blob.sh" ]; then
+      "$HERE/fetch-blob.sh" "$base" "$BLOBS_DIR" "$BASE_REPO" \
+        || { echo "   FAILED: blob fetch for $base"; rc=1; continue; }
+    elif ! ollama pull "$base"; then
       echo "   FAILED: could not pull $base"
       rc=1
       continue
@@ -72,7 +124,7 @@ for entry in "${MODELS[@]}"; do
 
   # Verify the context length was actually baked in. A model created without the
   # PARAMETER loads at native context and the router's guard will reject it.
-  ctx=$(ollama show "$tag" --modelfile 2>/dev/null | awk '/PARAMETER num_ctx/ {print $3}')
+  ctx=$(OLLAMA_MODELS="$SERVER_STORE" ollama show "$tag" --modelfile 2>/dev/null | awk '/PARAMETER num_ctx/ {print $3}')
   echo "   created $tag (num_ctx=${ctx:-MISSING})"
   if [ -z "${ctx:-}" ]; then
     echo "   WARNING: num_ctx is not set on $tag -- the router's guard will fail"
