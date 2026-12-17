@@ -38,25 +38,29 @@ export function injectVaultContext(body: RequestBody, chunks: string[]): Request
  * WHY THIS EXISTS
  * ---------------
  * Some local servers accept exactly ONE system message and require it to be
- * the first message in the conversation. The colibri engine (port 8000)
- * enforces this strictly:
+ * the first message in the conversation:
  *
  *   one system message, first  -> 200 OK
  *   two system messages        -> 400 "System message must be at the beginning."
  *   system message not first   -> 400 "System message must be at the beginning."
  *
  * The router's `injectVaultContext` appended a SECOND system message, so
- * every request carrying vault context was rejected by colibri with a 400.
- * The endpoint looked healthy (it answered direct calls) while being
+ * every request carrying vault context was rejected with a 400. The
+ * endpoint looked healthy (it answered direct calls) while being
  * unusable through the router — which is exactly why this went unnoticed
- * while the model download was broken.
+ * while a model download was broken.
+ *
+ * The engine that surfaced this was the colibri llama.cpp server on port
+ * 8000, decommissioned 2026-12-14. The RULE it taught is not colibri's:
+ * merging is correct for every backend, so it stays.
  *
  * WHY MERGE RATHER THAN APPEND
  * ----------------------------
- * Appending is what broke colibri. Merging produces the same prompt for
- * every backend and satisfies every backend's constraint, rather than
- * special-casing one provider in the injection path. The existing system
- * message keeps its identity content; the vault block is appended to it.
+ * Appending is what broke single-system-message backends. Merging
+ * produces the same prompt for every backend and satisfies every
+ * backend's constraint, rather than special-casing one provider in the
+ * injection path. The existing system message keeps its identity
+ * content; the vault block is appended to it.
  *
  * WHAT CHANGES IN THE PROMPT
  * --------------------------
@@ -95,8 +99,9 @@ export function injectVaultContextMerged(body: RequestBody, chunks: string[]): R
   const firstSystemIdx = messages.findIndex(m => m.role === 'system');
 
   // No system message at all: add exactly one, at the front. This is
-  // accepted by every backend (colibri allows a single leading system
-  // message) and keeps the injected context visible to the model.
+  // accepted by every backend (single-system-message servers allow a
+  // single leading system message) and keeps the injected context
+  // visible to the model.
   if (firstSystemIdx === -1) {
     return {
       ...body,

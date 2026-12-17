@@ -14,8 +14,8 @@ import { probeLlamacppEndpoint } from '../src/llamacppDiagnostics';
  *    mid-generation.
  *
  * 2. The probe required llama.cpp's `GET /props`. Endpoints that are
- *    OpenAI-compatible but not llama.cpp (the Colibri server on :8000)
- *    return 404 there, so they could not be used as local endpoints at all.
+ *    OpenAI-compatible but not llama.cpp return 404 there, so they could
+ *    not be used as local endpoints at all.
  *
  * `minCtx` is a GATE (is this endpoint adequate for its role?).
  * `nCtx` is the BUDGET (how much can it actually take?).
@@ -24,7 +24,7 @@ import { probeLlamacppEndpoint } from '../src/llamacppDiagnostics';
 
 const ENDPOINT = {
   baseUrl: 'http://127.0.0.1:8000',
-  model: 'qwen3.6-colibri',
+  model: 'generic-openai-compat',
   minCtx: 32768,
   nCtx: 32768,
   timeoutMs: 1000,
@@ -59,7 +59,7 @@ describe('llama.cpp endpoint context accounting', () => {
   });
 
   test('an endpoint declaring nCtx is probed without needing GET /props', async () => {
-    // Colibri's /props returns 404. With nCtx declared the probe must still
+    // A non-llama.cpp endpoint's /props returns 404. With nCtx declared the probe must still
     // succeed and report the endpoint as adequate.
     const result = await probeLlamacppEndpoint(ENDPOINT as any, 500);
     expect(result.reachable).toBe(true);
