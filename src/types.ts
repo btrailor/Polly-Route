@@ -100,7 +100,7 @@ export interface RoutingMetadata {
    * the router less clear, not more.
    *
    * The producer side lives in
-   * ~/.openclaw/workspace/projects/syntaxis/conductor/flow_runner.py.
+   * ~/.openclaw/workspace/main/syntaxis/conductor/flow_runner.py.
    */
   chainId?: string;
   /** Step identifier within the chain, for request-log attribution. */
