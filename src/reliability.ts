@@ -2,13 +2,22 @@ import fs from 'fs';
 import path from 'path';
 import { Config } from './config.js';
 
+/**
+ * Outcome of a single local provider attempt.
+ *
+ * Every local attempt passes through exactly one classification point
+ * before any reliability entry is written. This ensures a provider can
+ * never be credited with a success when it produced nothing usable.
+ */
+export type LocalOutcome = 'success' | 'unusable_response' | 'error';
+
 export interface ReliabilityEntry {
   ts: string; // ISO 8601
   persona: string;
   task_type: string;
   provider: string;
   success: boolean;
-  failure_class: 'config_error' | 'model_error' | 'ambiguous' | 'success';
+  failure_class: 'config_error' | 'model_error' | 'ambiguous' | 'success' | 'unusable_response';
 }
 
 export interface ReliabilityWindow {
@@ -86,6 +95,33 @@ export function recordLocalSuccess(
   );
 }
 
+/**
+ * Record a local attempt with an explicit outcome.
+ *
+ * This is the single classification point for local attempts. It maps
+ * a `LocalOutcome` to the correct reliability entry so that:
+ *   - `success`          -> success: true,  failure_class: 'success'
+ *   - `unusable_response`-> success: false, failure_class: 'unusable_response'
+ *   - `error`            -> success: false, failure_class: 'model_error'
+ *
+ * `unusable_response` is counted against the provider's success rate
+ * (like `model_error`), so the guard can see providers that return
+ * HTTP 200 with nothing executable.
+ */
+export function recordLocalOutcome(
+  outcome: LocalOutcome,
+  partial: Omit<ReliabilityEntry, 'success' | 'failure_class'>,
+  config?: Config,
+): void {
+  const entry: ReliabilityEntry =
+    outcome === 'success'
+      ? { ...partial, success: true, failure_class: 'success' }
+      : outcome === 'unusable_response'
+        ? { ...partial, success: false, failure_class: 'unusable_response' }
+        : { ...partial, success: false, failure_class: 'model_error' };
+  recordReliability(entry, config);
+}
+
 /** Remove entries older than gcDays. */
 export function gcReliability(config?: Config): void {
   try {
@@ -126,11 +162,14 @@ function readWindowEntries(cutoff: Date, config?: Config): ReliabilityEntry[] {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line) as ReliabilityEntry;
-      // Count only countable outcomes: successful local completions and genuine
-      // model-level failures. Gateway/config errors and ambiguous failures are
-      // logged for diagnostics but do not move the success-rate needle.
+      // Count only countable outcomes: successful local completions, genuine
+      // model-level failures, and unusable responses. Gateway/config errors
+      // and ambiguous failures are logged for diagnostics but do not move
+      // the success-rate needle.
       const countable =
-        parsed.failure_class === 'success' || parsed.failure_class === 'model_error';
+        parsed.failure_class === 'success' ||
+        parsed.failure_class === 'model_error' ||
+        parsed.failure_class === 'unusable_response';
       if (withinWindow(parsed.ts, cutoff) && countable) {
         entries.push(parsed);
       }
