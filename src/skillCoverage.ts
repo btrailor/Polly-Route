@@ -106,10 +106,61 @@ function resolveSkillPath(skillName: string, indexPath: string): string | null {
     path.join(dir, `${skillName}.md`),
     path.join(dir, '..', skillName, 'SKILL.md'),
     path.join(dir, '..', `${skillName}.md`),
+    // The STATE-DIR skills root: `<state-dir>/skills/<name>/SKILL.md`.
+    //
+    // Measured 2026-12-18: the router matched a skill and then could
+    // not load its body, 83 times in the log. The cause was that the
+    // general skills (`knowledge`, `read-the-state-chain`,
+    // `main-registry-maintenance`, ...) live in the state dir at
+    // `~/.openclaw/skills/<name>/SKILL.md`, while the INDEX lives in
+    // the workspace at `~/.openclaw/workspace/skills/available-skills/`.
+    // Every candidate above is relative to the index, so none of them
+    // reached the state-dir skills root.
+    //
+    // The pack skills (`aleph-bees/*`, `norns-lua/*`) DO resolve,
+    // because they live in `workspace/skills/` -- the index's `..`.
+    // That is why the log showed pack skills loading bodies while the
+    // general skills silently returned nothing.
+    //
+    // The state dir is three levels up from the index's directory:
+    //   workspace/skills/available-skills  ->  .. -> workspace/skills
+    //                                       ->  .. -> workspace
+    //                                       ->  .. -> <state-dir>
+    path.join(dir, '..', '..', '..', 'skills', skillName, 'SKILL.md'),
+    path.join(dir, '..', '..', '..', 'skills', `${skillName}.md`),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
+
+  // PACK-QUALIFIED names: `agent-ops/agent-ops-tool-protocol`.
+  //
+  // The pack probe runs FIRST in `probeSkillCoverage` and returns the
+  // pack-qualified name, so that is the name the router records and the
+  // name the index carries. But the pack's SKILL.md twin lives in
+  // `workspace/skills/` under its BARE name (`agent-ops-tool-protocol`)
+  // -- there is no `workspace/skills/agent-ops/` directory to descend
+  // into, so every candidate above misses it.
+  //
+  // Measured 2026-12-18: all 23 pack entries have a bare SKILL.md
+  // twin; the bare name is the full entry id with the pack prefix
+  // removed (e.g. `aleph-bees/aleph-bees-codemap` -> `aleph-bees-codemap`).
+  if (skillName.includes('/')) {
+    const bare = skillName.slice(skillName.indexOf('/') + 1);
+    const packRoots = [
+      path.join(dir, '..'),                 // workspace/skills
+      path.join(dir, '..', '..', '..', 'skills'), // state-dir skills
+    ];
+    for (const root of packRoots) {
+      for (const p of [
+        path.join(root, bare, 'SKILL.md'),
+        path.join(root, `${bare}.md`),
+      ]) {
+        if (fs.existsSync(p)) return p;
+      }
+    }
+  }
+
   return null;
 }
 
