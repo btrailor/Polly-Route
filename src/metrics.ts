@@ -31,6 +31,35 @@ export interface RoutingDecisionEvent {
   ms?: number;
   /** Estimated cost of the dispatch in USD. */
   costUsd?: number;
+  /**
+   * Was this routing decision a good one?
+   *
+   * WHY THIS EXISTS
+   * --------------
+   * The router records WHAT it decided and whether the request succeeded,
+   * but nothing records whether the DECISION was right. A request that
+   * succeeds after a LOCAL -> CLOUD fallback looks like a success in
+   * `outcome`, while actually showing that the first choice was wrong.
+   *
+   * Without a verdict there is no way to learn from traffic: the
+   * decision log grows, but nothing in it says "the router put this in
+   * the wrong place". The fine-tuning loops have been closed by hand
+   * (curated datasets) because the live traffic carries no label.
+   *
+   * The verdict is derived from what already happened, so it costs
+   * nothing to record and needs no extra inference:
+   *
+   *   'good'     the request succeeded on the FIRST provider tried
+   *   'fallback' it only succeeded after escalating down the chain
+   *              -- the first choice was wrong, but the router recovered
+   *   'bad'      every provider failed
+   *   'unknown'  not enough information to say
+   *
+   * 'fallback' is the interesting one: it is the case where a stronger
+   * model would have produced a better first answer, and it is exactly
+   * what a routing policy should be tuned to reduce.
+   */
+  routeVerdict?: 'good' | 'fallback' | 'bad' | 'unknown';
   /** Input tokens reported by the provider, when available. */
   inputTokens?: number;
   /** Output tokens reported by the provider, when available. */
@@ -523,6 +552,19 @@ export interface RoutingDecisionTelemetry {
   costUsd?: number;
   inputTokens?: number;
   outputTokens?: number;
+  /**
+   * Whether the routing decision was good, bad, or inconclusive.
+   *
+   * Derived from what happened during the request, not stated by the
+   * caller -- see the `routeVerdict` field on RoutingDecisionEvent for
+   * what each value means.
+   */
+  routeVerdict?: RoutingDecisionEvent['routeVerdict'];
+  /**
+   * How many providers in the chain were tried before one answered.
+   * 1 means the first choice worked.
+   */
+  attempts?: number;
 }
 
 export function recordCapture(

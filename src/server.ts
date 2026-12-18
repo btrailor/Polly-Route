@@ -47,6 +47,36 @@ function log(msg: string, meta?: object) {
  * 2. body.agent.name / body.agent.id
  * 3. Falls back to "default" so reliability can still aggregate per-task.
  */
+/**
+ * Was the routing decision a good one?
+ *
+ * Derived entirely from what already happened during the request, so it
+ * costs nothing to compute and needs no extra inference.
+ *
+ *   'good'     the first provider in the chain answered
+ *   'fallback' it only answered after the router escalated down the
+ *              chain -- the first choice was wrong, but it recovered
+ *   'bad'      nothing in the chain answered
+ *   'unknown'  not enough information to tell
+ *
+ * 'fallback' is the signal worth watching: it marks requests where a
+ * better first choice would have produced a better first answer. Today
+ * those are indistinguishable from clean successes in the decision log,
+ * which is why the log could not be used as a training signal until
+ * this existed.
+ */
+function routeVerdict(
+  outcome: 'success' | 'fallback' | 'error',
+  attempts: number,
+): 'good' | 'fallback' | 'bad' | 'unknown' {
+  if (outcome === 'error') return 'bad';
+  if (outcome === 'fallback') return 'fallback';
+  if (attempts <= 1) return 'good';
+  // A success on a later provider: the first choice did not work.
+  if (attempts > 1) return 'fallback';
+  return 'unknown';
+}
+
 function extractPersona(body: RequestBody): string {
   if (typeof body.metadata === 'object' && body.metadata !== null) {
     const persona = (body.metadata as Record<string, unknown>).persona;
@@ -409,7 +439,17 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
 
   let lastChainError: string | null = null;
 
+  // Track how many providers in the chain were tried.
+  //
+  // This is what turns "the request succeeded" into "was the routing
+  // DECISION right". A success on the first provider means the first
+  // choice was good; a success only after escalation means the first
+  // choice was wrong but the router recovered. Both currently look
+  // identical in the decision log.
+  let attempts = 0;
+
   for (const entry of chain) {
+    attempts++;
     try {
       // Contract translation for local model dispatch (design.md I1–I7)
       // Both Ollama and llama-server are local providers that need contract translation.
@@ -610,6 +650,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
           if (!isTestTraffic) {
             recordRoutingDecision(complexity, vaultSignal.confidence, target, entry.name, 'success', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
               ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
+              routeVerdict: routeVerdict('success', attempts), attempts,
             });
           }
           if (entry.name.startsWith('ollama/') || entry.name.startsWith('llamacpp/')) {
@@ -796,6 +837,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
           if (!isTestTraffic) {
             recordRoutingDecision(complexity, vaultSignal.confidence, target, entry.name, 'success', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
               ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
+              routeVerdict: routeVerdict('success', attempts), attempts,
             });
           }
           // ── Classify and record the local outcome ──
@@ -859,6 +901,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
         if (!isTestTraffic) {
           recordRoutingDecision(complexity, vaultSignal.confidence, target, entry.name, 'success', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
             ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
+            routeVerdict: routeVerdict('success', attempts), attempts,
           });
         }
         triggerCapture(entry.name, rawBody);
@@ -908,7 +951,9 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
     },
   });
   if (!isTestTraffic) {
-    recordRoutingDecision(complexity, vaultSignal.confidence, target, chain[chain.length - 1]?.name ?? 'none', 'error', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId);
+    recordRoutingDecision(complexity, vaultSignal.confidence, target, chain[chain.length - 1]?.name ?? 'none', 'error', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
+      routeVerdict: routeVerdict('error', attempts), attempts,
+    });
   }
 
   // If the final provider was local, also log a reliability failure so the
