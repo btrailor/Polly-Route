@@ -77,6 +77,39 @@ function routeVerdict(
   return 'unknown';
 }
 
+/**
+ * Did the matched skill lead to a good decision?
+ *
+ * THE JOIN BETWEEN LEARNING AND DISPATCH
+ * --------------------------------------
+ * The router's skill signal says which skill's trigger keywords matched
+ * the request. This says whether that match HELPED.
+ *
+ * Without it, a skill match is unmeasured. The log can show that
+ * `agent-ops/agent-ops-tool-protocol` matched, but not whether the
+ * request then went well. A loop whose output cannot be scored by its
+ * own label cannot learn -- which is exactly why the skill-learning
+ * half of the system was disconnected from the routing half.
+ *
+ *   'helped'    a skill matched and the verdict was good
+ *   'hurt'      a skill matched and the verdict was not good -- the
+ *               skill's triggers fired on a request they should not
+ *               have, and the router paid for it
+ *   'no-skill'  nothing matched, so nothing to attribute
+ *   'unknown'   a skill matched but the verdict was inconclusive
+ *
+ * 'hurt' is the signal worth watching. It is the case where a skill
+ * needs its trigger keywords tightened.
+ */
+function skillVerdict(
+  verdict: 'good' | 'fallback' | 'bad' | 'unknown',
+  hasSkill: boolean,
+): 'helped' | 'hurt' | 'no-skill' | 'unknown' {
+  if (!hasSkill) return 'no-skill';
+  if (verdict === 'unknown') return 'unknown';
+  return verdict === 'good' ? 'helped' : 'hurt';
+}
+
 function extractPersona(body: RequestBody): string {
   if (typeof body.metadata === 'object' && body.metadata !== null) {
     const persona = (body.metadata as Record<string, unknown>).persona;
@@ -651,6 +684,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
             recordRoutingDecision(complexity, vaultSignal.confidence, target, entry.name, 'success', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
               ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
               routeVerdict: routeVerdict('success', attempts), attempts,
+              skillVerdict: skillVerdict(routeVerdict('success', attempts), skillSignal.hasSkill),
             });
           }
           if (entry.name.startsWith('ollama/') || entry.name.startsWith('llamacpp/')) {
@@ -838,6 +872,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
             recordRoutingDecision(complexity, vaultSignal.confidence, target, entry.name, 'success', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
               ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
               routeVerdict: routeVerdict('success', attempts), attempts,
+              skillVerdict: skillVerdict(routeVerdict('success', attempts), skillSignal.hasSkill),
             });
           }
           // ── Classify and record the local outcome ──
@@ -902,6 +937,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
           recordRoutingDecision(complexity, vaultSignal.confidence, target, entry.name, 'success', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
             ms, costUsd: cost?.total ?? 0, inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
             routeVerdict: routeVerdict('success', attempts), attempts,
+            skillVerdict: skillVerdict(routeVerdict('success', attempts), skillSignal.hasSkill),
           });
         }
         triggerCapture(entry.name, rawBody);
@@ -953,6 +989,7 @@ async function handleCompletions(req: http.IncomingMessage, res: http.ServerResp
   if (!isTestTraffic) {
     recordRoutingDecision(complexity, vaultSignal.confidence, target, chain[chain.length - 1]?.name ?? 'none', 'error', skillSignal.hasSkill, skillSignal.skillName, conductorSignal.matched, conductorSignal.domainId, {
       routeVerdict: routeVerdict('error', attempts), attempts,
+      skillVerdict: skillVerdict(routeVerdict('error', attempts), skillSignal.hasSkill),
     });
   }
 

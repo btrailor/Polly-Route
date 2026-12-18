@@ -60,6 +60,29 @@ export interface RoutingDecisionEvent {
    * what a routing policy should be tuned to reduce.
    */
   routeVerdict?: 'good' | 'fallback' | 'bad' | 'unknown';
+  /**
+   * Did the matched SKILL lead to a good decision?
+   *
+   * This is the join between the system that LEARNS (skills) and the
+   * system that DISPATCHES (routing). Without it, a skill match is
+   * unmeasured: the log can say a skill matched, but not whether that
+   * match helped. A loop whose output cannot be scored by its own
+   * label cannot learn.
+   *
+   * Derived from the verdict and whether a skill matched, so it costs
+   * nothing to compute:
+   *
+   *   'helped'      a skill matched AND the verdict was good
+   *   'hurt'        a skill matched AND the verdict was not good --
+   *                 the skill steered the request to a worse answer
+   *   'no-skill'    no skill matched, so nothing to attribute
+   *   'unknown'     a skill matched but the verdict was unknown
+   *
+   * 'hurt' is the signal that matters. It says a skill's trigger
+   * keywords matched a request they should not have, and the router
+   * paid for it.
+   */
+  skillVerdict?: 'helped' | 'hurt' | 'no-skill' | 'unknown';
   /** Input tokens reported by the provider, when available. */
   inputTokens?: number;
   /** Output tokens reported by the provider, when available. */
@@ -560,6 +583,12 @@ export interface RoutingDecisionTelemetry {
    * what each value means.
    */
   routeVerdict?: RoutingDecisionEvent['routeVerdict'];
+  /**
+   * Whether the matched skill led to a good decision.
+   *
+   * See the `skillVerdict` field on RoutingDecisionEvent.
+   */
+  skillVerdict?: RoutingDecisionEvent['skillVerdict'];
   /**
    * How many providers in the chain were tried before one answered.
    * 1 means the first choice worked.
